@@ -64,7 +64,10 @@ struct FHeadGazeProxy final : FAnimInstanceProxy
  float GlideWeight=0,WireWeight=0,ParkourWeight=0,EdgeHandWeight=0;
  FVector EdgeHands[2],EdgeElbows[2],ClimbFoot,ClimbKnee;
  float FootPlantWeight=0,LadderWeight=0,LadderFootWeight=0;
+ float LadderBodyWeight = 0.f;
  FVector LadderFeet[2],LadderKnees[2],LadderBodyOffset;float LadderBodyMaxShift=100.f;
+ FTransform LadderMeshToWorld;
+ FPlane LadderRungPlane;
  FQuat WireTilt=FQuat::Identity;
  float HangWeight=0,MotionWeight=0,MotionTime=0;
  FQuat AirSpin=FQuat::Identity;
@@ -187,10 +190,11 @@ struct FHeadGazeProxy final : FAnimInstanceProxy
   }
   ParkourWeight=Traversal ? Traversal->ParkourPoseAlpha:0;EdgeHandWeight=Traversal ? ParkourWeight*Traversal->ParkourHandAlpha:0;
   FootPlantWeight=Traversal ? ParkourWeight*Traversal->ClimbFootAlpha:0;
-  // Contact IK and its pelvis reach correction release together during a ladder leap.
-  // Otherwise both planted feet and hands override the authored airborne pose.
-  LadderWeight=Traversal && Traversal->ParkourVisualMode==EBBSBParkourMode::Ladder ? ParkourWeight*Traversal->ParkourHandAlpha:0;
-  LadderFootWeight=Traversal && !Traversal->bLadderSliding ? LadderWeight:0;
+  const bool bLadderPose = Traversal && Traversal->ParkourVisualMode == EBBSBParkourMode::Ladder;
+  LadderBodyWeight = bLadderPose ? ParkourWeight : 0.f;
+  // The hands and feet release during a leap, while the torso still clears the rungs.
+  LadderWeight = bLadderPose ? LadderBodyWeight * Traversal->ParkourHandAlpha : 0.f;
+  LadderFootWeight = bLadderPose && !Traversal->bLadderSliding ? LadderWeight : 0.f;
   if(Traversal && ParkourWeight>.0001f)
   {
    HangWeight=0;WireWeight*=1.f-ParkourWeight;
@@ -213,7 +217,13 @@ struct FHeadGazeProxy final : FAnimInstanceProxy
     MotionWeight=ParkourWeight;
    }
    const FTransform Mesh=Player->GetMesh()->GetComponentTransform();
-   LadderBodyOffset=Mesh.InverseTransformVector(-Traversal->LedgeNormal*15.f+FVector::UpVector*6.f);LadderBodyMaxShift=Mesh.InverseTransformVector(FVector(42.f,0,0)).Size();
+   if (bLadderPose)
+   {
+    LadderMeshToWorld = Mesh;
+    LadderRungPlane = Traversal->LadderGripPlane();
+    LadderBodyOffset = Mesh.InverseTransformVector(FVector::UpVector * 6.f);
+    LadderBodyMaxShift = Mesh.InverseTransformVector(FVector(42.f, 0, 0)).Size();
+   }
    for(int32 I=0;I<2;++I)
    {
     EdgeHands[I]=Mesh.InverseTransformPosition(LadderWeight>0 ? Traversal->LadderHand(I==0):Traversal->LedgeHand(I==0));
@@ -499,24 +509,50 @@ struct FHeadGazeProxy final : FAnimInstanceProxy
     Pose.LocalBlendCSBoneTransforms(Changes,HangWeight);
    }
   }
-  if(LadderWeight>.0001f)
+  if (LadderBodyWeight > .0001f)
   {
-   const int32 Bone=Bones.GetPoseBoneIndexForBoneName(TEXT("pelvis"));
-   if(Bone!=INDEX_NONE)
+   const int32 PelvisBone = Bones.GetPoseBoneIndexForBoneName(TEXT("pelvis"));
+   if (PelvisBone != INDEX_NONE)
    {
-    const auto Index=Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Bone));FVector Shift=LadderBodyOffset;
-    const FName Arms[2][3]={{TEXT("upperarm_l"),TEXT("lowerarm_l"),TEXT("hand_l")},{TEXT("upperarm_r"),TEXT("lowerarm_r"),TEXT("hand_r")}};
-    // Bring the body within both arms' actual reach; never stretch the short character's bones.
-    for(int32 Pass=0;Pass<8;++Pass)for(int32 Side=0;Side<2;++Side)
+    const auto PelvisIndex = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(PelvisBone));
+    if (PelvisIndex.GetInt() != INDEX_NONE)
     {
-     FCompactPoseBoneIndex Chain[3];bool Valid=true;
-     for(int32 I=0;I<3;++I) { const int32 J=Bones.GetPoseBoneIndexForBoneName(Arms[Side][I]);if(J==INDEX_NONE) { Valid=false;break; }Chain[I]=Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(J));if(Chain[I].GetInt()==INDEX_NONE)Valid=false; }
-     if(!Valid)continue;
-     const FVector A=Pose.GetComponentSpaceTransform(Chain[0]).GetLocation(),B=Pose.GetComponentSpaceTransform(Chain[1]).GetLocation(),C=Pose.GetComponentSpaceTransform(Chain[2]).GetLocation();
-     const float Reach=((B-A).Size()+(C-B).Size())*.97f;const FVector Delta=EdgeHands[Side]-A-Shift;
-     if(Delta.Size()>Reach)Shift+=Delta.GetSafeNormal()*(Delta.Size()-Reach);
+     FVector Shift = FVector::ZeroVector;
+     if (LadderWeight > .0001f)
+     {
+      Shift = LadderBodyOffset;
+      const FName Arms[2][3]={{TEXT("upperarm_l"),TEXT("lowerarm_l"),TEXT("hand_l")},{TEXT("upperarm_r"),TEXT("lowerarm_r"),TEXT("hand_r")}};
+      for(int32 Pass=0;Pass<8;++Pass)for(int32 Side=0;Side<2;++Side)
+      {
+       FCompactPoseBoneIndex Chain[3];bool Valid=true;
+       for(int32 I=0;I<3;++I) { const int32 J=Bones.GetPoseBoneIndexForBoneName(Arms[Side][I]);if(J==INDEX_NONE) { Valid=false;break; }Chain[I]=Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(J));if(Chain[I].GetInt()==INDEX_NONE)Valid=false; }
+       if(!Valid)continue;
+       const FVector A=Pose.GetComponentSpaceTransform(Chain[0]).GetLocation(),B=Pose.GetComponentSpaceTransform(Chain[1]).GetLocation(),C=Pose.GetComponentSpaceTransform(Chain[2]).GetLocation();
+       const float Reach=((B-A).Size()+(C-B).Size())*.97f;const FVector Delta=EdgeHands[Side]-A-Shift;
+       if(Delta.Size()>Reach)Shift+=Delta.GetSafeNormal()*(Delta.Size()-Reach);
+      }
+      Shift = Shift.GetClampedToMaxSize(LadderBodyMaxShift) * (LadderWeight / LadderBodyWeight);
+     }
+
+     // Give the chest and hips room for the mesh and rung thickness after the arm reach adjustment.
+     constexpr double TorsoClearanceFromRungCenter = 27.0;
+     static const FName TorsoBones[] = {TEXT("pelvis"), TEXT("spine_02"), TEXT("spine_04")};
+     double PushOut = 0.0;
+     for (const FName TorsoBone : TorsoBones)
+     {
+      const int32 Bone = Bones.GetPoseBoneIndexForBoneName(TorsoBone);
+      if (Bone == INDEX_NONE) continue;
+      const auto Index = Bones.MakeCompactPoseIndex(FMeshPoseBoneIndex(Bone));
+      if (Index.GetInt() == INDEX_NONE) continue;
+      const FVector WorldPoint = LadderMeshToWorld.TransformPosition(Pose.GetComponentSpaceTransform(Index).GetLocation() + Shift);
+      PushOut = FMath::Max(PushOut, TorsoClearanceFromRungCenter - LadderRungPlane.PlaneDot(WorldPoint));
+     }
+     Shift += LadderMeshToWorld.InverseTransformVector(LadderRungPlane.GetNormal() * PushOut);
+     FTransform Pelvis = Pose.GetComponentSpaceTransform(PelvisIndex);
+     Pelvis.AddToTranslation(Shift);
+     const FBoneTransform Change(PelvisIndex, Pelvis);
+     Pose.LocalBlendCSBoneTransforms(MakeArrayView(&Change, 1), LadderBodyWeight);
     }
-    FTransform T=Pose.GetComponentSpaceTransform(Index);T.AddToTranslation(Shift.GetClampedToMaxSize(LadderBodyMaxShift));const FBoneTransform Change(Index,T);Pose.LocalBlendCSBoneTransforms(MakeArrayView(&Change,1),LadderWeight);
    }
   }
   if(EdgeHandWeight>.0001f)

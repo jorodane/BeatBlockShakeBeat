@@ -3,7 +3,7 @@
 #include "UI/BBSBGuides.h"
 #include "BBSBCharacter.h"
 #include "Hunting/BBSBHunting.h"
-#include "Hunting/BBSBLootPickup.h"
+#include "Hunting/BBSBFieldLoot.h"
 #include "Character/BBSBTraversal.h"
 #include "Character/BBSBRespawn.h"
 #include "Field/BBSBFieldActions.h"
@@ -11,6 +11,7 @@
 #include "Combat/BBSBSequentialEncounter.h"
 #include "Interaction/BBSBInteraction.h"
 #include "Interaction/BBSBClimbable.h"
+#include "Interaction/BBSBLootChest.h"
 #include "Caravan/BBSBCaravan.h"
 #include "Stage01/BBSBStage01.h"
 #include "Components/CapsuleComponent.h"
@@ -69,19 +70,38 @@ UBBSBSessionSave* UBBSBSessionSubsystem::Capture() const
  {
   auto* A=*It;FBBSBSessionActor R;R.Path=ActorKey(A);R.Transform=Rounded(A->GetActorTransform());
   if(auto* D=Cast<ABBSBStage01Device>(A)) { R.Kind=1;R.Value=FMath::GridSnap(D->Painted,.001f);R.bFlag=D->bSolved; }
-  else if(auto* E=Cast<ABBSBInkEnemy>(A)) { if(E->SequentialEncounter)continue;R.Kind=2;R.Value=FMath::GridSnap(E->Health,.1f);R.bFlag=E->bDefeated; }
+  else if(auto* E=Cast<ABBSBInkEnemy>(A))
+  {
+   if(E->SequentialEncounter)continue;
+   R.Kind=2;R.Value=FMath::GridSnap(E->Health,.1f);R.bFlag=E->bDefeated;
+   if(const auto* Singer=Cast<ABBSBStage01Singer>(E);Singer && Singer->UsesCarryBody())
+   {
+    auto* Body=Singer->CarryBody.Get();
+    R.bHasCarryPose=true;R.CarryPose=Rounded(Body->GetComponentTransform());R.bSimulating=Body->IsSimulatingPhysics() || Singer->GetCarryMotion()->IsCarried();
+    if(Body->IsSimulatingPhysics()) { R.Velocity=Rounded(Body->GetPhysicsLinearVelocity());R.AngularVelocity=Rounded(Body->GetPhysicsAngularVelocityInDegrees()); }
+   }
+  }
   else if(auto* C=Cast<ABBSBCarryObject>(A))
   {
    R.Kind=3;R.Value=FMath::GridSnap(C->Health,.1f);R.bFlag=C->bBroken;R.bSimulating=C->Body->IsSimulatingPhysics() || C->bCarried;
    if(!C->bCarried) { R.Velocity=Rounded(C->Body->GetPhysicsLinearVelocity());R.AngularVelocity=Rounded(C->Body->GetPhysicsAngularVelocityInDegrees()); }
   }
-  else if(auto* L=Cast<ABBSBLootPickup>(A);L && L->IsAvailable())
+  else if(const auto* Chest=Cast<ABBSBLootChest>(A))
   {
-   FBBSBSessionLoot Loot;Loot.Entry=L->WeaponPayload;Loot.Entry.Item=L->Item;Loot.Entry.Quantity=L->Quantity;Loot.Location=Rounded(L->GetActorLocation());Loot.bConcertoReward=L->bConcertoReward;S->Loot.Add(Loot);continue;
+   if(Chest->GetClaimedRewards().IsEmpty())continue;
+   R.Kind=4;R.ChestClaims=Chest->GetClaimedRewards();
   }
+
   else continue;
   S->Actors.Add(R);
  }
+ if(const auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this))
+  for(const auto& Entry:FieldLoot->GetDrops())
+   if(Entry.Value.IsAvailable())
+   {
+    const auto& Drop=Entry.Value;
+    FBBSBSessionLoot Loot;Loot.Entry=Drop.Entry;Loot.Location=Rounded(Drop.Location);Loot.bConcertoReward=Drop.bConcertoReward;S->Loot.Add(Loot);
+   }
  for(TActorIterator<ABBSBSequentialEncounter> It(GetWorld());It;++It)S->Encounters.Add(It->CaptureState());
  S->Encounters.Sort([](const auto& A,const auto& B){return A.Path<B.Path;});
  if(const auto* G=UBBSBGuideSubsystem::Get(this)) { S->SeenGuides=G->SeenGuides;S->bLearnedMove=G->bLearnedMove;S->bLearnedLook=G->bLearnedLook; }
@@ -100,12 +120,12 @@ bool UBBSBSessionSubsystem::Restore(UBBSBSessionSave* S)
  if(!Profile || (!S->Story.IsEmpty() && (!Story || Story->Version!=1)))return false;
  auto* T=P->Traversal.Get();auto* Move=P->GetCharacterMovement();P->Interaction->EndDialogue();T->CancelWireRecall();T->DropParkour();T->EndGlide();P->FieldActions->ResetActionState();
  if(auto* B=Cast<ABBSBBunniarCompanion>(P->FieldActions->BunniarEquipment))B->ReleaseSurface();
- if(!P->Hunting->ApplyProfile(Profile))return false;P->Hunting->TickEquipmentLoadout();
+ if(!P->Hunting->ApplyProfile(Profile))return false;
  if(auto* G=UBBSBGuideSubsystem::Get(this)) { G->CloseGuide();G->SeenGuides=S->SeenGuides;G->bLearnedMove=S->bLearnedMove;G->bLearnedLook=S->bLearnedLook; }
  if(Story)for(TActorIterator<ABBSBStage01Director> It(GetWorld());It;++It)
  {
-  auto* D=*It;D->Phase=Story->Phase;D->Solved=Story->Solved;D->Quieted=Story->Quieted;D->Tea=Story->Tea;D->bRewardGranted=Story->bRewardGranted;D->ToolInstance=S->StoryTool;D->bEnforceTutorialLoadout=S->bTutorialLoadoutEnforced;D->ApplyProgress();D->UpdateTutorialGate();
-  if(auto* B=Cast<ABBSBBunniarCompanion>(P->FieldActions->BunniarEquipment))B->EndOpeningRest();
+  auto* D=*It;D->Phase=Story->Phase;D->Solved=Story->Solved;D->Quieted=Story->Quieted;D->Tea=Story->Tea;D->bRewardGranted=Story->bRewardGranted;D->bEnforceTutorialLoadout=S->bTutorialLoadoutEnforced;
+  D->ApplyProgress();D->RestoreToolSelection(S->StoryTool);
  }
  for(const auto& R:S->Actors)
  {
@@ -113,27 +133,49 @@ bool UBBSBSessionSubsystem::Restore(UBBSBSessionSave* S)
   if(auto* D=Cast<ABBSBStage01Device>(A);D && R.Kind==1)D->RestoreSessionState(R.Value,R.bFlag);
   else if(auto* E=Cast<ABBSBInkEnemy>(A);E && R.Kind==2)
   {
-   E->SetActorTransform(R.Transform,false,nullptr,ETeleportType::TeleportPhysics);E->Health=FMath::Clamp(R.Value,0.f,E->MaximumHealth);E->bDefeated=R.bFlag;E->bHuntingRewardsGranted=R.bFlag;E->SetActorEnableCollision(!R.bFlag);E->SetActorHiddenInGame(R.bFlag);
+   E->SetActorTransform(R.Transform,false,nullptr,ETeleportType::TeleportPhysics);
+   E->Health=FMath::Clamp(R.Value,0.f,E->MaximumHealth);E->bDefeated=R.bFlag;E->bHuntingRewardsGranted=R.bFlag;
+   if(auto* Singer=Cast<ABBSBStage01Singer>(E);Singer && Singer->UsesCarryBody())
+   {
+    Singer->UpdateDefeatCollision();
+    if(R.bHasCarryPose && !R.CarryPose.ContainsNaN() && !R.Velocity.ContainsNaN() && !R.AngularVelocity.ContainsNaN())
+     Singer->RestoreCarryPose(R.CarryPose,R.Velocity,R.AngularVelocity,R.bSimulating);
+    else Singer->SyncBodyToPlacement();
+   }
+   else { E->SetActorEnableCollision(!R.bFlag);E->SetActorHiddenInGame(R.bFlag); }
   }
   else if(auto* C=Cast<ABBSBCarryObject>(A);C && R.Kind==3)
   {
    C->Body->SetSimulatePhysics(false);C->SetActorTransform(R.Transform,false,nullptr,ETeleportType::TeleportPhysics);C->Health=FMath::Clamp(R.Value,0.f,C->MaximumHealth);C->bBroken=R.bFlag;C->SetActorHiddenInGame(R.bFlag);C->SetActorEnableCollision(!R.bFlag);
    C->Body->SetSimulatePhysics(R.bSimulating && !R.bFlag);if(C->Body->IsSimulatingPhysics()) { C->Body->SetPhysicsLinearVelocity(R.Velocity);C->Body->SetPhysicsAngularVelocityInDegrees(R.AngularVelocity); }
   }
+  else if(auto* Chest=Cast<ABBSBLootChest>(A);Chest && R.Kind==4)Chest->RestoreClaimedRewards(R.ChestClaims);
  }
- // Restore unclaimed drops, including individual resources. Dead enemies stay
- // rewarded, so loading cannot manufacture another copy of the same reward.
- for(TActorIterator<ABBSBLootPickup> It(GetWorld());It;++It)It->Destroy();
- for(const auto& R:S->Loot)if(R.Entry.Item && R.Entry.Quantity>0 && !R.Location.ContainsNaN())
+ // An older record tracked the attached carrier separately from the singer.
+ for(TActorIterator<ABBSBStage01Singer> It(GetWorld());It;++It)
  {
-  const FTransform TF(R.Location);auto* L=GetWorld()->SpawnActorDeferred<ABBSBLootPickup>(UBBSBPlacementAuthoringTools::ResolvePlacementClass(ABBSBLootPickup::StaticClass()),TF,nullptr,nullptr,ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
-  if(L) { L->Item=R.Entry.Item;L->Quantity=R.Entry.Quantity;L->WeaponPayload=R.Entry;L->bConcertoReward=R.bConcertoReward;L->FinishSpawning(TF); }
+  auto* Singer=*It;
+  if(!Singer->UsesCarryBody() || Singer->LegacyCarrierSaveKey.IsEmpty())continue;
+  const FString Key=ActorKey(Singer);
+  const auto* NewPose=S->Actors.FindByPredicate([&](const auto& R) { return R.Kind==2 && R.Path==Key && R.bHasCarryPose; });
+  if(NewPose)continue;
+  const auto* Legacy=S->Actors.FindByPredicate([&](const auto& R) { return R.Kind==3 && R.Path==Singer->LegacyCarrierSaveKey; });
+  if(Legacy && !Legacy->Transform.ContainsNaN() && !Legacy->Velocity.ContainsNaN() && !Legacy->AngularVelocity.ContainsNaN())
+   Singer->RestoreCarryPose(Legacy->Transform,Legacy->Velocity,Legacy->AngularVelocity,Legacy->bSimulating);
+ }
+ if(auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this))
+ {
+  FieldLoot->Clear();
+  for(const auto& R:S->Loot)
+   if(R.Entry.Item && R.Entry.Quantity>0 && !R.Location.ContainsNaN())FieldLoot->AddPickup(R.Entry,R.Location,nullptr,R.bConcertoReward);
  }
  Move->StopMovementImmediately();Move->ClearAccumulatedForces();P->Combat->Health=FMath::Clamp(S->Health,1.f,P->Combat->MaximumHealth);
  FVector Position=S->PlayerTransform.GetLocation();FRotator Rotation=S->PlayerTransform.Rotator();
  if(!GetWorld()->FindTeleportSpot(P,Position,Rotation)) { Position=P->Respawn->RespawnTransform().GetLocation();Rotation=P->GetActorRotation(); }
  P->SetActorLocationAndRotation(Position,Rotation,false,nullptr,ETeleportType::TeleportPhysics);
  if(auto* PC=Cast<APlayerController>(P->GetController()))PC->SetControlRotation(S->ViewRotation);
+ P->Hunting->TickEquipmentLoadout();
+ if(auto* Buddy=Cast<ABBSBBunniarCompanion>(P->FieldActions->BunniarEquipment))Buddy->SnapToPlayerAfterLoad(*P);
  Move->SetMovementMode(MOVE_Falling);Move->Velocity=S->Velocity;T->ParkourIgnoreUntil=0;bool Restored=true;
  if(S->Movement==EBBSBSavedMovement::Ground)Move->SetMovementMode(MOVE_Walking);
  else if(S->Movement==EBBSBSavedMovement::Glide)Restored=T->BeginGlide(false);

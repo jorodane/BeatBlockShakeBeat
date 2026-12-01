@@ -11,6 +11,8 @@ class UBBSBItemDefinition;class UAudioComponent;class USoundWaveProcedural;class
 class UBBSBClimbable;
 class UBBSBConditionReceiver;
 class UBBSBDraggable;
+class ABBSBLootChest;
+class USphereComponent;
 UENUM(BlueprintType)
 enum class EBBSBStage01Phase : uint8 { Opening, Outside, FindTools, ReturnToMerchant, ShopBattle, Cargo, Rooftops, Trio, Restock, FindLight, ReturnForReady, ApproachCaptain, Captain, Complete };
 UENUM(BlueprintType)
@@ -58,6 +60,9 @@ public:
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) TObjectPtr<UTextRenderComponent> Label;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") TObjectPtr<ABBSBStage01Director> Director;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") EBBSBStage01Node Kind=EBBSBStage01Node::CabinDoor;
+ /** Keeps the original quest node ID when the tool reward is moved into a loot chest. */
+ UPROPERTY(EditInstanceOnly,BlueprintReadOnly,Category="Stage01") TObjectPtr<ABBSBLootChest> LootChest;
+ bool UsesLootChest() const { return Kind==EBBSBStage01Node::ToolCache && LootChest!=nullptr; }
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") FName NodeId;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") FText Title;
  /** Legacy level references are retained until Convert To Local Placement is used. */
@@ -100,12 +105,15 @@ public:
  virtual void BunniarGesture_Implementation(ABBSBBunniarCompanion* Buddy,EBBSBFieldGesture G,FVector2D Direction,float Seconds) override;
  virtual void BunniarReleased_Implementation(ABBSBBunniarCompanion* Buddy) override;
 private:
+ UPROPERTY() TObjectPtr<USphereComponent> HatchEntrance;
  TArray<FTransform> Closed;double HeldAt=0;
  FTransform DoorFrame;
  FVector DoorAxis=FVector::RightVector,DragMotion=FVector::ZeroVector;
  float DoorTravel=200,CapturedProgress=0;
  bool bSurfacesRegistered=false;
+ UFUNCTION() void OnChestLootGranted(ABBSBCharacter* Character, UBBSBItemDefinition* Item, int32 Quantity);
  bool IsDirectDrag() const;
+ bool IsHatchOpen() const;
  void UpdatePhysicalPresentation(bool bSweepMotion=false,float PreviousPainted=0);
  void RegisterPhysicalSurfaces();
  void BuildPlacementSurfaces();
@@ -129,11 +137,12 @@ public:
 };
 /** Ordinary song has no chase. Its individual shots keep their launch trajectories. */
 UCLASS(Blueprintable)
-class BBSB_API ABBSBStage01Singer : public ABBSBInkEnemy
+class BBSB_API ABBSBStage01Singer : public ABBSBInkEnemy,public IBBSBBunniarSurface,public IBBSBCarryTarget
 {
  GENERATED_BODY()
 public:
  ABBSBStage01Singer();
+ virtual void OnConstruction(const FTransform& Transform) override;
 #if WITH_EDITOR
  virtual void PostDuplicate(EDuplicateMode::Type Mode) override;
  virtual void PostEditImport() override;
@@ -143,10 +152,36 @@ public:
  virtual float TakeDamage(float Amount,const FDamageEvent& Event,AController* Controller,AActor* Causer) override;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) TObjectPtr<USkeletalMeshComponent> SingerMesh;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") TObjectPtr<ABBSBStage01Director> Director;
- UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") TObjectPtr<ABBSBStage01CarrySinger> Carrier;
- UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Placement") bool bSpawnCarrierIfMissing=false;
- UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Placement") TSubclassOf<ABBSBStage01CarrySinger> CarrierClass;
- UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Placement",meta=(MakeEditWidget)) FTransform CarrierOffset=FTransform(FVector(0,0,-25));
+ UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Carry") TObjectPtr<UStaticMeshComponent> CarryBody;
+ UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Carry") TObjectPtr<USphereComponent> GrabSurface;
+ UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Carry") TObjectPtr<UBBSBGrabbable> GrabInteraction;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Carry") bool bCarryEnabled=false;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Carry") FBBSBCarrySettings CarrySettings;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Carry",meta=(ClampMin=".1",Units="kg")) float CarryMassKg=1.5f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Carry|Glide",meta=(ClampMin=".1")) float ThrowGlideDrag=1.7f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Carry|Glide",meta=(ClampMin="10",Units="cm/s")) float ThrowGlideFallSpeed=110.f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Carry|Glide",meta=(ClampMin="10",Units="cm/s^2")) float ThrowGlideVerticalAcceleration=420.f;
+ UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="Carry|Glide") bool bThrowGliding=false;
+
+ // Serialized names retained to migrate old maps, blueprints and carry poses.
+ UPROPERTY() TObjectPtr<ABBSBStage01CarrySinger> Carrier;
+ UPROPERTY() bool bSpawnCarrierIfMissing=false;
+ UPROPERTY() TSubclassOf<ABBSBStage01CarrySinger> CarrierClass;
+ UPROPERTY() FTransform CarrierOffset=FTransform(FVector(0,0,-25));
+ UPROPERTY(VisibleInstanceOnly,Category="Placement") FString LegacyCarrierSaveKey;
+
+ bool UsesCarryBody() const;
+ virtual FBBSBCarryMotion* GetCarryMotion() const override;
+ virtual UPrimitiveComponent* CarrySurfaceComponent() const override;
+ virtual bool TraceCarryAim(FVector From,FVector To,FHitResult& Hit) const override;
+ virtual FText BunniarInteractionText_Implementation() const override;
+ virtual void BunniarAttached_Implementation(ABBSBBunniarCompanion* Buddy,FVector Point,FVector Normal) override;
+ virtual void BunniarArrived_Implementation(ABBSBBunniarCompanion* Buddy) override;
+ virtual void BunniarReleased_Implementation(ABBSBBunniarCompanion* Buddy) override;
+ UFUNCTION(BlueprintCallable,Category="Placement") void ImportLegacyCarrierSettings();
+ void RestoreCarryPose(const FTransform& Pose,const FVector& Velocity,const FVector& AngularVelocity,bool bSimulating);
+ void SyncBodyToPlacement();
+ void UpdateDefeatCollision();
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") EBBSBStage01Voice Voice=EBBSBStage01Voice::Ambient;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") FName SingerId;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") bool bParticipatesInStory=true;
@@ -156,6 +191,8 @@ public:
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") float SongDamage=4;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") float SongSpeed=450;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01") float HearingRadius=1700;
+ /** Maximum distance from the singing pivot to the supporting surface. */
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Stage01|Song",meta=(ClampMin="10",ClampMax="400",Units="cm")) float SongSupportDistance=120.f;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) bool bSilenced=false;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) double QuietUntil=-100;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) int32 SongShots=0;
@@ -169,6 +206,22 @@ public:
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Stage01|Song") FVector SongSurfacePoint=FVector::ZeroVector;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Stage01|Song") FVector SongSurfaceNormal=FVector::UpVector;
 private:
+ UPROPERTY() TObjectPtr<UBBSBCarryMovementComponent> CarryMovement;
+ FBBSBCarryState CarryState;
+ TUniquePtr<FBBSBCarryMotion> CarryMotion;
+ FTransform CarryBodyLocal;
+ FTransform HeldMeshLocalFrame;
+ FTransform CarryHome;
+ FVector CapsuleOffset=FVector::ZeroVector;
+ FQuat CapsuleRotationOffset=FQuat::Identity;
+ void ConfigureCarryBody();
+ void TickCarryBody(float DeltaSeconds);
+ void SyncCapsuleToCarryBody();
+ void BeginCarryGlide();
+ void EndCarryGlide(bool bLanded);
+ bool HasCarryGlideSupport() const;
+ void TickCarryGlide(float DeltaSeconds);
+ FVector AdvanceCarryThrow(FVector Velocity,float DeltaSeconds) const;
  ABBSBCharacter* SongPlayer() const;
  TWeakObjectPtr<UPrimitiveComponent> SongSurface;
  FVector SongLocalPoint,SongLocalNormal;
@@ -187,6 +240,7 @@ class BBSB_API ABBSBStage01CarrySinger : public ABBSBCarryObject
  GENERATED_BODY()
 public:
  ABBSBStage01CarrySinger();
+ virtual void OnConstruction(const FTransform& Transform) override;
  virtual UPrimitiveComponent* CarrySurfaceComponent() const override;
  virtual bool TraceCarryAim(FVector From,FVector To,FHitResult& Hit) const override;
  virtual void BeginPlay() override;
@@ -279,8 +333,10 @@ public:
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) FString Caption;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) FGuid ToolInstance;
  UFUNCTION(BlueprintCallable) bool UseDevice(ABBSBStage01Device* Device);
+ void ReceiveToolChestLoot(ABBSBStage01Device* Device, ABBSBCharacter* Character, UBBSBItemDefinition* Item);
  UFUNCTION(BlueprintCallable) void TalkTo(ABBSBStage01NPC* NPC);
  UFUNCTION(BlueprintCallable) void UseTea();
+ void UsePadTea();
  UFUNCTION(BlueprintCallable) void ResetDraft();
  UFUNCTION(BlueprintCallable) bool BeginGrab(ABBSBStage01Singer* Source);
  UFUNCTION(BlueprintCallable) void EndGrab();
@@ -322,7 +378,9 @@ private:
  void TickGrab(float DT);
  void TickMusic();
  void UpdateTutorialGate();
+ void RestoreToolSelection(FGuid SavedTool);
  bool GiveRepairTool();
+ void FinishToolRecovery(ABBSBStage01Device* Device);
  bool AllQuiet(EBBSBStage01Voice Voice) const;
  void ClearEncounterShots();
  ABBSBStage01Device* FindNode(EBBSBStage01Node Kind) const;

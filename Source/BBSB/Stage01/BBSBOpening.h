@@ -5,7 +5,7 @@
 #include "Blueprint/UserWidget.h"
 #include "InputCoreTypes.h"
 #include "BBSBOpening.generated.h"
-class ABBSBCharacter;class ABBSBStage01Director;class ABBSBBunniarCompanion;class UAnimSequence;class ULevelSequence;class ACameraActor;class UInputComponent;class UStaticMeshComponent;class UAudioComponent;class UAnimInstance;class UProgressBar;class APlayerController;
+class ABBSBCharacter;class ABBSBStage01Director;class ABBSBBunniarCompanion;class UAnimSequence;class ULevelSequence;class ACameraActor;class UInputComponent;class UStaticMeshComponent;class UAudioComponent;class UAnimInstance;class UProgressBar;class APlayerController;class UBBSBInputGlyph;
 
 UENUM(BlueprintType)
 enum class EBBSBOpeningBeat : uint8 { Writing, Tap, Bandage, Stand, Complete };
@@ -38,10 +38,12 @@ class BBSB_API UBBSBOpeningSkipPrompt : public UUserWidget
  GENERATED_BODY()
 public:
  void SetHoldProgress(float Progress);
+ void NoteSkipKey(const FKey& Key);
 protected:
  virtual TSharedRef<SWidget> RebuildWidget() override;
 private:
  UPROPERTY(Transient) TObjectPtr<UProgressBar> HoldBar;
+ UPROPERTY(Transient) TObjectPtr<UBBSBInputGlyph> SkipKey;
 };
 
 UCLASS(Blueprintable)
@@ -80,6 +82,7 @@ private:
  bool bSavedRootMotionMode=false;
  double BeatStarted=0,NextScribble=0;
  FKey SkipHoldKey;
+ void HandleMenuPadButton(FKey Key);
  double SkipHoldStarted=0.;
  uint8 TapCueCount=0;
  void BeginSkipHold(FKey Key);

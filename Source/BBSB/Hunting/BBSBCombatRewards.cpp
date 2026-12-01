@@ -1,7 +1,7 @@
 #include "Hunting/BBSBHunting.h"
 #include "World/BBSBPlacement.h"
 #include "Hunting/BBSBEquipmentGrowth.h"
-#include "Hunting/BBSBLootPickup.h"
+#include "Hunting/BBSBFieldLoot.h"
 #include "BBSBCharacter.h"
 #include "Combat/BBSBCombat.h"
 #include "Combat/BBSBCombatVisuals.h"
@@ -108,7 +108,7 @@ namespace
 int32 UBBSBHuntingComponent::SpawnResourceAmount(ABBSBInkEnemy* Enemy,EBBSBRewardResource Kind,int32 Amount,bool FinalBurst,int32& Index)
 {
  if(!Player || !Enemy || Amount<=0)return 0;
- auto* Definition=ResourceDefinition(Kind);if(!Definition)return 0;
+ auto* Definition=ResourceDefinition(Kind);auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this);if(!Definition || !FieldLoot)return 0;
  const bool Concerto=Player->EquipmentGrowth && Player->EquipmentGrowth->bConcertoActive;
  const double SingleShare=FMath::RoundToDouble(double(FMath::Clamp(RewardSettings()->ResourceSingleFraction,0.f,1.f))*1000000.)/1000000.;
  int32 Singles=FMath::Clamp(int32(FMath::CeilToDouble(double(Amount)*SingleShare-1.e-7)),0,Amount);
@@ -123,14 +123,11 @@ int32 UBBSBHuntingComponent::SpawnResourceAmount(ABBSBInkEnemy* Enemy,EBBSBRewar
   FHitResult Hit;
   if(GetWorld()->LineTraceSingleByObjectType(Hit,Ground+FVector::UpVector*120,Ground-FVector::UpVector*1200,BBSBCombatVisuals::GeometryTypes(),FCollisionQueryParams(SCENE_QUERY_STAT(BBSBResourceGround),true,Enemy)))Ground=Hit.ImpactPoint;
   else Ground.Z=Origin.Z-Enemy->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-  const FTransform Transform(FRotator::ZeroRotator,Origin+FVector::UpVector*35);
-  auto* Loot=GetWorld()->SpawnActorDeferred<ABBSBLootPickup>(UBBSBPlacementAuthoringTools::ResolvePlacementClass(ABBSBLootPickup::StaticClass()),Transform,Enemy,nullptr,ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
-  if(!Loot)break;
-  Loot->Item=Definition;Loot->Quantity=Quantity;Loot->bConcertoReward=Concerto;
-  Loot->DropSeconds=FinalBurst ? .64f:.50f;Loot->DropArcHeight=FinalBurst ? 230.f:75.f;
-  Loot->FinishSpawning(Transform);Loot->BeginDrop(Ground+FVector::UpVector*16);
+  const int32 Id=FieldLoot->AddPickup(UBBSBFieldLootSubsystem::MakePayload(Definition,Quantity),Origin+FVector::UpVector*35,Enemy,Concerto);
+  if(Id==INDEX_NONE)break;
+  FieldLoot->Scatter(Id,Ground+FVector::UpVector*16,FinalBurst ? .64f:.50f,FinalBurst ? 230.f:75.f);
   Remaining-=Quantity;Emitted+=Quantity;
-  if(Concerto)Collect(Loot);
+  if(Concerto)Collect(Id);
  }
  return Emitted;
 }
@@ -162,11 +159,16 @@ void UBBSBHuntingComponent::TickResourcePickups()
  const double Now=GetWorld()->GetTimeSeconds();if(Now<NextResourceScanAt)return;NextResourceScanAt=Now+.1;
  const float Radius=FMath::Clamp(RewardSettings()->ResourcePickupRadius,0.f,500.f);if(Radius<=0)return;
  const FVector From=Player->GetActorLocation();
- for(const auto& Weak:LootActors)
+ const auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this);
+ if(!FieldLoot)return;
+ TArray<int32,TInlineAllocator<32>> Nearby;
+ for(const auto& Entry:FieldLoot->GetDrops())
  {
-  auto* Loot=Weak.Get();
-  if(IsValid(Loot) && Loot->IsAvailable() && Loot->Item->IsFieldResource() && FVector::DistSquared(From,Loot->GetActorLocation())<=FMath::Square(Radius) && LootVisible(Loot,From))Collect(Loot);
+  const auto& Loot=Entry.Value;
+  if(Loot.IsAvailable() && Loot.Entry.Item->IsFieldResource() && FVector::DistSquared(From,Loot.Location)<=FMath::Square(Radius) &&
+     LootVisible(Loot.Location,From))Nearby.Add(Entry.Key);
  }
+ for(const int32 Id:Nearby)Collect(Id);
 }
 FBBSBWeaponDismantlePreview UBBSBHuntingComponent::PreviewDismantleWeapon(FGuid Id) const
 {

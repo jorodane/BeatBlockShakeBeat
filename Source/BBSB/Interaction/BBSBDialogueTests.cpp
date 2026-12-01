@@ -1,6 +1,7 @@
-﻿#include "Misc/AutomationTest.h"
+#include "Misc/AutomationTest.h"
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 #include "Interaction/BBSBInteraction.h"
+#include "Interaction/BBSBDialogueText.h"
 #include "Editor.h"
 #include "Engine/World.h"
 #include "Engine/Texture2D.h"
@@ -29,12 +30,17 @@ bool FBBSBDialogueTurnsTest::RunTest(const FString&)
  TestEqual(TEXT("Even a queued balloon waits for the last portrait"),Dialogue->BubbleRevealProgress(),0.f);
  Dialogue->AdvanceDialogue();TestEqual(TEXT("A press during entry reveals the current line without skipping it"),Dialogue->LineIndex,0);
  TestEqual(TEXT("That press finishes the balloon entrance"),Dialogue->BubbleRevealProgress(),1.f);
- // These fixtures exercise turn data after each presentation has settled.
- auto Next=[&] { Dialogue->PresentationElapsed=10;Dialogue->BubbleRevealElapsed=10;Dialogue->AdvanceDialogue(); };
+ TestEqual(TEXT("Finishing the entrance also reveals every character of that turn"),Dialogue->RevealedDialogueLine(),FString(TEXT("열어줄게.")));
+ auto Next=[&]
+ {
+  if (!Dialogue->IsDialogueLineComplete()) Dialogue->AdvanceDialogue();
+  Dialogue->AdvanceDialogue();
+ };
  Next();TestEqual(TEXT("Legacy Reparado turn resolves its speaker"),Dialogue->CurrentSpeaker(),EBBSBDialogueSpeaker::Reparado);
  TestEqual(TEXT("A new speaker reopens their balloon"),Dialogue->BubbleRevealProgress(),0.f);
  TestEqual(TEXT("Changing speaker does not replay the cut-in entrance"),Dialogue->PortraitEntranceProgress(EBBSBDialogueSpeaker::Reparado),1.f);
  TestEqual(TEXT("Legacy prefix is not repeated in the displayed sentence"),Dialogue->DisplayedLine(),FString(TEXT("알겠어요.")));
+ TestTrue(TEXT("A new turn starts with no revealed characters"),Dialogue->RevealedDialogueLine().IsEmpty());
  Next();TestEqual(TEXT("Legacy Bunniar turn resolves its speaker"),Dialogue->CurrentSpeaker(),EBBSBDialogueSpeaker::Bunniar);
  Next();TestFalse(TEXT("A legacy conversation ends after its last line"),Dialogue->bDialogueActive);
  NPC->Conversation.Reset();
@@ -66,6 +72,15 @@ bool FBBSBDialogueTurnsTest::RunTest(const FString&)
  Next();TestFalse(TEXT("Structured dialogue closes without reading unused legacy turns"),Dialogue->bDialogueActive);
  TestNull(TEXT("Closing clears the active partner"),Dialogue->ActiveNPC.Get());
  TestEqual(TEXT("Closing clears the next entrance clock"),Dialogue->PresentationElapsed,0.f);
+ FBBSBDialogueText Text;
+ Text.Restart(TEXT("가é!"));
+ Text.Tick(.21f);
+ TestEqual(TEXT("Reveal keeps a combining accent together with its letter"),Text.RevealedText(10.f),FString(TEXT("가é")));
+ TestFalse(TEXT("Unprinted punctuation still counts toward completing the line"),Text.IsComplete(10.f));
+ Text.Complete();
+ TestEqual(TEXT("Skipping shows the entire line at once"),Text.RevealedText(10.f),FString(TEXT("가é!")));
+ Text.Restart(TEXT("가é!"));
+ TestTrue(TEXT("Consecutive identical lines each reveal from the start"),Text.RevealedText(10.f).IsEmpty());
  return !HasAnyErrors();
 }
 #endif

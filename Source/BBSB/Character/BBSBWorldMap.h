@@ -48,6 +48,8 @@ protected:
  virtual TSharedRef<SWidget> RebuildWidget() override;
  virtual int32 NativePaint(const FPaintArgs& Args,const FGeometry& Geometry,const FSlateRect& CullingRect,FSlateWindowElementList& Elements,int32 Layer,const FWidgetStyle& Style,bool ParentEnabled) const override;
  virtual FReply NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Event) override;
+ virtual FReply NativeOnAnalogValueChanged(const FGeometry& Geometry,const FAnalogInputEvent& Event) override;
+ virtual void NativeTick(const FGeometry& Geometry,float DeltaTime) override;
  virtual FReply NativeOnMouseButtonDown(const FGeometry& Geometry,const FPointerEvent& Event) override;
  virtual FReply NativeOnMouseButtonUp(const FGeometry& Geometry,const FPointerEvent& Event) override;
  virtual FReply NativeOnMouseWheel(const FGeometry& Geometry,const FPointerEvent& Event) override;
@@ -59,6 +61,11 @@ private:
  mutable FVector2D MapAt,MapSize,ListAt,CloseAt,CloseSize,ToolbarAt;
  mutable float PaintScale=1;
  FVector2D DragStart,PreviousDrag;
+ FVector2D PadPan=FVector2D::ZeroVector;
+ TWeakObjectPtr<ABBSBRespawnPoint> PadSelectedPoint;
+ void SelectPadTravelPoint(int32 Step);
+ void ToggleMarker(FVector2D UV);
+ void NoteMapInput(const FKey& Key);
  bool bPanPending=false,bDragging=false;
  FVector2D ViewMinimum() const { return ViewCenterUV-FVector2D(.5f/Zoom); }
  void ClampCenter();

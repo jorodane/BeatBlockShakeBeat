@@ -8,6 +8,8 @@
 #include "Combat/BBSBCombatVisuals.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/SphereComponent.h"
+#include "Interaction/BBSBInteractable.h"
 #include "Components/StaticMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -23,55 +25,117 @@ ABBSBStage01Singer::ABBSBStage01Singer()
  SingerMesh=CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("SongBunniar"));SingerMesh->SetupAttachment(GetRootComponent());
  SingerMesh->SetSkeletalMeshAsset(LoadObject<USkeletalMesh>(nullptr,TEXT("/Game/Meshes/Characters/Bunniar/Bunniar_Normal.Bunniar_Normal")));
  SingerMesh->SetAnimInstanceClass(UBBSBBunniarAnimInstance::StaticClass());SingerMesh->SetRelativeScale3D(FVector(.68));SingerMesh->SetRelativeLocation(FVector(0,0,-45));SingerMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+
+ CarryBody=CreateDefaultSubobject<UStaticMeshComponent>(TEXT("CarryBody"));
+ CarryBody->SetupAttachment(GetRootComponent());
+ CarryBody->SetRelativeLocation(FVector(0,0,-25));
+ CarryBody->SetRelativeScale3D(FVector(.75,.85,.70));
+ CarryBody->SetStaticMesh(LoadObject<UStaticMesh>(nullptr,TEXT("/Engine/BasicShapes/Cube.Cube")));
+ CarryBody->SetMobility(EComponentMobility::Movable);
+ CarryBody->SetCollisionProfileName(TEXT("PhysicsActor"));
+ CarryBody->SetCollisionObjectType(ECC_Pawn);
+ CarryBody->SetCollisionResponseToChannel(ECC_Pawn,ECR_Ignore);
+ CarryBody->SetCollisionResponseToChannel(ECC_Visibility,ECR_Ignore);
+ CarryBody->SetCollisionResponseToChannel(ECC_Camera,ECR_Ignore);
+ CarryBody->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+ CarryBody->BodyInstance.bUseCCD=true;
+ CarryBody->SetVisibility(false);
+ CarryBody->SetHiddenInGame(true);
+
+ GrabSurface=CreateDefaultSubobject<USphereComponent>(TEXT("GrabSurface"));
+ GrabSurface->SetupAttachment(SingerMesh);
+ GrabSurface->InitSphereRadius(54.f);
+ GrabSurface->SetRelativeLocation(FVector(0,0,75));
+ GrabSurface->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+ GrabSurface->SetCollisionResponseToAllChannels(ECR_Ignore);
+ GrabSurface->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
+ GrabSurface->SetGenerateOverlapEvents(false);
+ GrabSurface->SetCanEverAffectNavigation(false);
+
+ GrabInteraction=CreateDefaultSubobject<UBBSBGrabbable>(TEXT("Grabbable"));
+ GrabInteraction->DisplayName=NSLOCTEXT("BBSBInteraction","SongBunniarName","버니아");
+ CarryMovement=CreateDefaultSubobject<UBBSBCarryMovementComponent>(TEXT("CarryMovement"));
+ CarryMovement->PrimaryComponentTick.bCanEverTick=false;
+ CarryMovement->SetUpdatedComponent(CarryBody);
+ CarryMotion=MakeUnique<FBBSBCarryMotion>(*this,CarryBody,CarryMovement,GrabInteraction,CarryState.Bind(),
+  [this]() { return CarrySettings; },
+  [this](FVector Velocity,float DT) { return AdvanceCarryThrow(Velocity,DT); },
+  [this](FVector Velocity)
+  {
+   CarryBody->SetCollisionResponseToChannel(ECC_Pawn,ECR_Ignore);
+   CarryBody->SetSimulatePhysics(true);
+   CarryBody->SetPhysicsLinearVelocity(Velocity);
+  });
+}
+void ABBSBStage01Singer::OnConstruction(const FTransform& Transform)
+{
+ Super::OnConstruction(Transform);
+ TInlineComponentArray<UStaticMeshComponent*> Parts(this);
+ for(auto* Part:Parts)Part->SetVisibility(false);
+ SingerMesh->SetVisibility(true);
+ CarryBody->SetVisibility(false);
+ GrabInteraction->bPrimaryInteraction=UsesCarryBody();
+#if WITH_EDITOR
+ if(GetWorld() && !GetWorld()->IsGameWorld() && !SingerMesh->bComponentUseFixedSkelBounds)
+ {
+  SingerMesh->ComponentTags.AddUnique(TEXT("BBSBEditorMeshBounds"));
+  SingerMesh->bComponentUseFixedSkelBounds=true;
+  SingerMesh->UpdateBounds();
+  SingerMesh->MarkRenderTransformDirty();
+ }
+#endif
 }
 #if WITH_EDITOR
 void ABBSBStage01Singer::PostDuplicate(EDuplicateMode::Type Mode)
 {
- Super::PostDuplicate(Mode);if(Mode!=EDuplicateMode::PIE && !IsTemplate())
- { SingerId=GetFName();Carrier=nullptr;bSpawnCarrierIfMissing=Voice!=EBBSBStage01Voice::Captain;SingerMesh->SetVisibility(true); }
+ Super::PostDuplicate(Mode);
+ if(Mode!=EDuplicateMode::PIE && !IsTemplate())
+ {
+  bCarryEnabled=UsesCarryBody();
+  SingerId=GetFName();Carrier=nullptr;LegacyCarrierSaveKey.Reset();
+ }
 }
 void ABBSBStage01Singer::PostEditImport()
 {
- Super::PostEditImport();if(IsTemplate())return;
- SingerId=GetFName();Carrier=nullptr;bSpawnCarrierIfMissing=Voice!=EBBSBStage01Voice::Captain;
- TArray<AActor*> AttachedBodies;GetAttachedActors(AttachedBodies,false,false);
- for(auto* Child:AttachedBodies)if(auto* CarryBody=Cast<ABBSBStage01CarrySinger>(Child)) { Carrier=CarryBody;CarryBody->Singer=this;break; }
- SingerMesh->SetVisibility(Carrier==nullptr);
+ Super::PostEditImport();
+ if(IsTemplate())return;
+ bCarryEnabled=UsesCarryBody();
+ SingerId=GetFName();Carrier=nullptr;LegacyCarrierSaveKey.Reset();
 }
 #endif
 void ABBSBStage01Singer::BeginPlay()
 {
+ if(SingerMesh->ComponentHasTag(TEXT("BBSBEditorMeshBounds")))
+ {
+  SingerMesh->bComponentUseFixedSkelBounds=false;
+  SingerMesh->UpdateBounds();
+  SingerMesh->MarkRenderTransformDirty();
+ }
+ auto* Legacy=Carrier.Get();
+ const bool bOwnsLegacy=IsValid(Legacy) && (Legacy->GetAttachParentActor()==this || Legacy->Singer==this);
+ ImportLegacyCarrierSettings();
+ if(bOwnsLegacy && Voice!=EBBSBStage01Voice::Captain)Legacy->Destroy();
  if(SingerId.IsNone())SingerId=GetFName();
  if(!Director && !SequentialEncounter)for(TActorIterator<ABBSBStage01Director> It(GetWorld());It;++It) { Director=*It;break; }
- if(!Carrier && bSpawnCarrierIfMissing)
- {
-  UClass* Class=UBBSBPlacementAuthoringTools::ResolvePlacementClass(CarrierClass ? CarrierClass.Get():ABBSBStage01CarrySinger::StaticClass());
-  FActorSpawnParameters P;P.Owner=this;P.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-  Carrier=GetWorld()->SpawnActor<ABBSBStage01CarrySinger>(Class,CarrierOffset*GetActorTransform(),P);
- }
- if(Carrier)Carrier->DetachFromActor(FDetachmentTransformRules::KeepWorldTransform);
  if(Director && !SequentialEncounter)Director->RegisterSinger(this);
- Super::BeginPlay();MeshRest=SingerMesh->GetRelativeTransform();GetCharacterMovement()->DisableMovement();GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn,ECR_Ignore);
- if(Carrier)
- {
-  Carrier->Singer=this;Carrier->SetOwner(this);AimOccluder=Carrier;
-  GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Visibility,ECR_Ignore);
-  // The capsule and carry body represent one Bunniar, not two pushable objects.
-  Carrier->Body->IgnoreActorWhenMoving(this,true);GetCapsuleComponent()->IgnoreActorWhenMoving(Carrier,true);
-  AddTickPrerequisiteActor(Carrier);
- }
- auto* Visual=Carrier ? Carrier->BunniarMesh.Get():SingerMesh.Get();
- // Physics may move the hidden body later in the frame. It must not move an
- // already positioned song visual a second time through the attachment tree.
- Visual->SetAbsolute(true,true,false);
- Visual->PrimaryComponentTick.TickGroup=TG_PostUpdateWork;Visual->AddTickPrerequisiteActor(this);
- Visual->VisibilityBasedAnimTickOption=EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
- Visual->bEnableUpdateRateOptimizations=false;
- TArray<UStaticMeshComponent*> Parts;GetComponents(Parts);for(auto* C:Parts)C->SetVisibility(false);
+ GrabInteraction->bPrimaryInteraction=UsesCarryBody();
+ Super::BeginPlay();
+ MeshRest=SingerMesh->GetRelativeTransform();
+ GetCharacterMovement()->DisableMovement();
+ GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn,ECR_Ignore);
+ if(UsesCarryBody())ConfigureCarryBody();
+ // The single visible mesh is positioned after both the body movement and physics settle.
+ SingerMesh->SetAbsolute(true,true,false);
+ SingerMesh->PrimaryComponentTick.TickGroup=TG_PostUpdateWork;
+ SingerMesh->AddTickPrerequisiteActor(this);
+ SingerMesh->VisibilityBasedAnimTickOption=EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+ SingerMesh->bEnableUpdateRateOptimizations=false;
+ TInlineComponentArray<UStaticMeshComponent*> Parts(this);
+ for(auto* Part:Parts)Part->SetVisibility(false);
 }
-void ABBSBStage01Singer::EndPlay(EEndPlayReason::Type Reason)
+void ABBSBStage01Singer::EndPlay(const EEndPlayReason::Type Reason)
 {
- if(Reason==EEndPlayReason::Destroyed && SequentialEncounter && IsValid(Carrier) && Carrier->GetOwner()==this)Carrier->Destroy();
+ CarryMotion->EndPlay();
  Super::EndPlay(Reason);
 }
 ABBSBCharacter* ABBSBStage01Singer::SongPlayer() const
@@ -100,14 +164,14 @@ bool ABBSBStage01Singer::IsSongEnabled() const
 void ABBSBStage01Singer::Tick(float DT)
 {
  // One presentation writer, after both the carried movement and physics settle.
- if(Carrier)SetActorLocationAndRotation(Carrier->GetActorLocation()+FVector(0,0,25),Carrier->GetActorRotation(),false,nullptr,ETeleportType::TeleportPhysics);
+ if(UsesCarryBody())TickCarryBody(DT);
  // Keep the shared HP, hit feedback and rewards, while this stage owns song scheduling.
  bFieldBulletHell=false;Super::Tick(DT);bFieldBulletHell=true;
  TArray<UStaticMeshComponent*> Parts;GetComponents(Parts);for(auto* C:Parts)C->SetVisibility(false);
- const double Now=GetWorld()->GetTimeSeconds();bSilenced=Now<QuietUntil || (Carrier && Carrier->bCarried);
+ const double Now=GetWorld()->GetTimeSeconds();bSilenced=Now<QuietUntil || CarryState.bCarried;
  const bool CaptainVisible=Voice!=EBBSBStage01Voice::Captain || SequentialEncounter || (Director && Director->Phase>=EBBSBStage01Phase::ReturnForReady);
  if(Voice==EBBSBStage01Voice::Captain) { SetActorHiddenInGame(!CaptainVisible);SetActorEnableCollision(CaptainVisible && !bDefeated); }
- SingerMesh->SetVisibility(!Carrier && CaptainVisible);
+ SingerMesh->SetVisibility(CaptainVisible);
  if(bDefeated) { UpdateSongPresentation();SetActorHiddenInGame(false);if(bParticipatesInStory && !bReportedQuiet && Director) { bReportedQuiet=true;if(!Director->Quieted.Contains(SingerId))Director->ReportQuiet(this); }return; }
  UpdateSongPresentation();
  if(!bSongAttached)return;auto* P=SongPlayer();if(!P || FVector::DistSquared(GetActorLocation(),P->GetActorLocation())>FMath::Square(HearingRadius))return;
@@ -135,7 +199,7 @@ void ABBSBStage01Singer::Tick(float DT)
 }
 void ABBSBStage01Singer::FireAt(FVector Point,float Speed,float Damage,int32 Count,float Spread)
 {
- if(!GetWorld())return;const FVector Origin=(Carrier ? Carrier->BunniarMesh.Get():SingerMesh.Get())->Bounds.Origin+SongSurfaceNormal*12.f;const FRotator Base=(Point-Origin).Rotation();
+ if(!GetWorld())return;const FVector Origin=SingerMesh->Bounds.Origin+SongSurfaceNormal*12.f;const FRotator Base=(Point-Origin).Rotation();
  for(int32 I=0;I<Count;++I)
  {
   FActorSpawnParameters P;P.Owner=this;P.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -251,8 +315,8 @@ void ABBSBStage01Director::ClearEncounterShots()
 
 void ABBSBStage01Singer::UpdateSongPresentation()
 {
- auto* SongVisual=Carrier ? Carrier->BunniarMesh.Get():SingerMesh.Get();if(!SongVisual || !SongVisual->GetSkeletalMeshAsset())return;
- const bool Held=Carrier && Carrier->HasCarryAttachment();const FVector Origin=Carrier ? Carrier->GetActorLocation():GetActorLocation();
+ auto* SongVisual=SingerMesh.Get();if(!SongVisual || !SongVisual->GetSkeletalMeshAsset())return;
+ const bool Held=UsesCarryBody() && CarryMotion->HasCarryAttachment();const FVector Origin=UsesCarryBody() ? CarryBody->GetComponentLocation():GetActorLocation();
  const double Now=GetWorld()->GetTimeSeconds();
  const float DT=LastSongPoseAt>=0 ? FMath::Max(0.f,float(Now-LastSongPoseAt)):0.f;
  if(LastSongPoseAt==Now)return;
@@ -262,10 +326,10 @@ void ABBSBStage01Singer::UpdateSongPresentation()
  const bool Moving=DT>0 && (Origin-PreviousSongOrigin-SupportStep).Size()>FMath::Max(.05f,6.f*DT);
  const bool Initialized=LastSongPoseAt>=0;
  LastSongPoseAt=Now;PreviousSongOrigin=Origin;
- if(!Held && Now>=NextSurfaceProbe && (!SongSurface.IsValid() || Moving || FVector::DistSquared(Origin,SupportNow)>FMath::Square(110.f)))
+ if(!Held && Now>=NextSurfaceProbe && (!SongSurface.IsValid() || Moving || FVector::DistSquared(Origin,SupportNow)>FMath::Square(SongSupportDistance-10.f)))
  {
-  NextSurfaceProbe=Now+.25;FCollisionQueryParams Query(SCENE_QUERY_STAT(BBSBSongAttachment),false,this);Query.AddIgnoredActor(Carrier);
-  for(TActorIterator<ABBSBStage01Singer> It(GetWorld());It;++It) { Query.AddIgnoredActor(*It);Query.AddIgnoredActor(It->Carrier); }
+  NextSurfaceProbe=Now+.25;FCollisionQueryParams Query(SCENE_QUERY_STAT(BBSBSongAttachment),false,this);
+  for(TActorIterator<ABBSBStage01Singer> It(GetWorld());It;++It)Query.AddIgnoredActor(*It);
   if(Director)Query.AddIgnoredActor(Director->PlayerCharacter());FHitResult Hit;
   if(GetWorld()->LineTraceSingleByObjectType(Hit,Origin+FVector::UpVector*80.f,Origin-FVector::UpVector*400.f,BBSBCombatVisuals::GeometryTypes(),Query))
   {
@@ -275,16 +339,16 @@ void ABBSBStage01Singer::UpdateSongPresentation()
  }
  if(SongSurface.IsValid()) { SongSurfacePoint=SongSurface->GetComponentTransform().TransformPosition(SongLocalPoint);SongSurfaceNormal=SongSurface->GetComponentTransform().TransformVectorNoScale(SongLocalNormal).GetSafeNormal(); }
  PreviousSongSurface=SongSurface;PreviousSupportPoint=SongSurfacePoint;
- const bool NearSupport=SongSurface.IsValid() && FVector::DistSquared(Origin,SongSurfacePoint)<FMath::Square(120.f);
- bSongAttached=!Held && !(Carrier && Carrier->bThrowGliding) && !Moving && NearSupport && IsSongEnabled();
+ const bool NearSupport=SongSurface.IsValid() && FVector::DistSquared(Origin,SongSurfacePoint)<FMath::Square(SongSupportDistance);
+ bSongAttached=!Held && !bThrowGliding && !Moving && NearSupport && IsSongEnabled();
  if(Held)
  {
-  const FTransform Frame=Carrier->HeldMeshTransform();
+  const FTransform Frame=HeldMeshLocalFrame*CarryBody->GetComponentTransform();
   SongVisual->SetWorldLocationAndRotation(Frame.GetLocation(),Frame.GetRotation());return;
  }
- if(Carrier && Carrier->bThrowGliding)
+ if(bThrowGliding)
  {
-  FVector Forward=Carrier->Body->GetPhysicsLinearVelocity().GetSafeNormal2D();if(Forward.IsNearlyZero())Forward=GetActorForwardVector().GetSafeNormal2D();
+  FVector Forward=CarryBody->GetPhysicsLinearVelocity().GetSafeNormal2D();if(Forward.IsNearlyZero())Forward=GetActorForwardVector().GetSafeNormal2D();
   FRotator Tilt=Forward.Rotation();Tilt.Pitch=8.f;
   const FQuat Model=FRotationMatrix::MakeFromXZ(FVector::RightVector,FVector::UpVector).ToQuat();
   const FQuat Q=Tilt.Quaternion()*Model.Inverse();
@@ -296,7 +360,7 @@ void ABBSBStage01Singer::UpdateSongPresentation()
  const FVector N=SongSurfaceNormal.IsNearlyZero() ? FVector::UpVector:SongSurfaceNormal;
  // A loose moving Bunniar follows its actual body every frame. The throttled
  // ground probe only selects support; it must not quantize visible movement.
- const float RestHeight=Carrier ? Carrier->Body->Bounds.BoxExtent.Z:60.f;
+ const float RestHeight=UsesCarryBody() ? CarryBody->Bounds.BoxExtent.Z:60.f;
  // Project onto the cached support plane at the body's current location.
  // Keeping the old probe's XY until its next refresh creates a lateral catch-up
  // even when the floor is perfectly flat and the object only moved a little.

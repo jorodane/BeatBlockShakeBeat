@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "BBSBCharacter.h"
+#include "Input/BBSBGamepad.h"
 #include "UI/BBSBGuides.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/LocalPlayer.h"
@@ -36,9 +37,9 @@
 
 bool UBBSBCharacterMovementComponent::IsWalkable(const FHitResult& Hit) const
 {
- const auto* Held=Cast<ABBSBCarryObject>(Hit.GetActor());
+ const auto* Held=FBBSBCarryMotion::Find(Hit.GetActor());
  // The carrier cannot acquire their own carried object as a movement base.
- if(Held && Held->bCarried && Held->CarryingCharacter()==CharacterOwner)return false;
+ if(Held && Held->IsCarried() && Held->CarryingCharacter()==CharacterOwner)return false;
  return Super::IsWalkable(Hit);
 }
 
@@ -59,14 +60,14 @@ void UBBSBCharacterMovementComponent::PushCarryBody(UPrimitiveComponent* Body,co
 }
 void UBBSBCharacterMovementComponent::ApplyImpactPhysicsForces(const FHitResult& Impact,const FVector& ImpactAcceleration,const FVector& ImpactVelocity)
 {
- if(!Cast<ABBSBCarryObject>(Impact.GetActor())) { Super::ApplyImpactPhysicsForces(Impact,ImpactAcceleration,ImpactVelocity);return; }
+ if(!FBBSBCarryMotion::Find(Impact.GetActor())) { Super::ApplyImpactPhysicsForces(Impact,ImpactAcceleration,ImpactVelocity);return; }
  if(!Impact.bBlockingHit)return;
  const FVector Desired=ImpactAcceleration.IsNearlyZero() ? ImpactVelocity:ImpactAcceleration.GetSafeNormal()*FMath::Max(double(GetMaxSpeed()),ImpactVelocity.Size());
  PushCarryBody(Impact.GetComponent(),-Impact.ImpactNormal,Desired,Impact.ImpactPoint);
 }
 void UBBSBCharacterMovementComponent::CapsuleTouched(UPrimitiveComponent* OverlappedComp,AActor* Other,UPrimitiveComponent* OtherComp,int32 OtherBodyIndex,bool bFromSweep,const FHitResult& SweepResult)
 {
- if(!Cast<ABBSBCarryObject>(Other)) { Super::CapsuleTouched(OverlappedComp,Other,OtherComp,OtherBodyIndex,bFromSweep,SweepResult);return; }
+ if(!FBBSBCarryMotion::Find(Other)) { Super::CapsuleTouched(OverlappedComp,Other,OtherComp,OtherBodyIndex,bFromSweep,SweepResult);return; }
  if(!OtherComp || !UpdatedComponent)return;
  const FVector Direction=FVector::VectorPlaneProject(OtherComp->GetComponentLocation()-UpdatedComponent->GetComponentLocation(),GetGravityDirection()).GetSafeNormal();
  PushCarryBody(OtherComp,Direction,Velocity,OtherComp->GetComponentLocation());
@@ -74,7 +75,7 @@ void UBBSBCharacterMovementComponent::CapsuleTouched(UPrimitiveComponent* Overla
 void UBBSBCharacterMovementComponent::ApplyDownwardForce(float DeltaSeconds)
 {
  auto* Base=CurrentFloor.HitResult.GetComponent();
- if(!Base || !Cast<ABBSBCarryObject>(Base->GetOwner())) { Super::ApplyDownwardForce(DeltaSeconds);return; }
+ if(!Base || !FBBSBCarryMotion::Find(Base->GetOwner())) { Super::ApplyDownwardForce(DeltaSeconds);return; }
  if(!bEnablePhysicsInteraction || StandingDownwardForceScale<=0 || !CurrentFloor.HitResult.IsValidBlockingHit() || !Base->IsSimulatingPhysics())return;
  const float Weight=FMath::Max(.01f,Base->GetMass());
  const float Force=FMath::Max(0.f,FMath::Min3(FMath::Abs(GetGravityZ())*Mass*StandingDownwardForceScale,Weight*MaximumCarryPushAcceleration,MaximumCarryPushForce));
@@ -147,13 +148,14 @@ void ABBSBCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
    PlayerInputComponent->BindKey(Key,IE_Released,Traversal.Get(),&UBBSBTraversalComponent::LadderDownReleased).bConsumeInput=false;
   }
  }
- for(const FKey Key:{EKeys::LeftShift,EKeys::RightShift})
+ for(const FKey& Key:{EKeys::LeftShift,EKeys::RightShift,BBSBGamepad::Dash})
  {
   PlayerInputComponent->BindKey(Key,IE_Pressed,Traversal.Get(),&UBBSBTraversalComponent::LadderHopPressed).bConsumeInput=false;
   PlayerInputComponent->BindKey(Key,IE_Released,Traversal.Get(),&UBBSBTraversalComponent::LadderHopReleased).bConsumeInput=false;
  }
 	PlayerInputComponent->BindKey(EKeys::LeftShift,IE_Pressed,this,&ABBSBCharacter::DoDash);
 	PlayerInputComponent->BindKey(EKeys::RightShift,IE_Pressed,this,&ABBSBCharacter::DoDash);
+    PlayerInputComponent->BindKey(BBSBGamepad::Dash, IE_Pressed, this, &ABBSBCharacter::DoDash);
 	// Set up action bindings
 	if (UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent)) {
 		
@@ -243,10 +245,12 @@ void ABBSBCharacter::DoLook(float Yaw, float Pitch)
 
 void ABBSBCharacter::DoJumpStart()
 {
+ if (Interaction && Interaction->bDialogueActive) return;
+ if (const auto* Guides = UBBSBGuideSubsystem::Get(this); Guides && Guides->bGuideOpen) return;
  if(Respawn && Respawn->IsSequenceActive())return;
  // Controller confirm is owned by the open bag; keyboard Space stays live.
  if(Hunting && Hunting->bInventoryOpen)
-  if(const auto* PC=Cast<APlayerController>(GetController());PC && (PC->IsInputKeyDown(EKeys::Gamepad_FaceButton_Bottom) || PC->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Bottom)) && !PC->IsInputKeyDown(EKeys::SpaceBar) && !PC->WasInputKeyJustPressed(EKeys::SpaceBar))return;
+  if(const auto* PC=Cast<APlayerController>(GetController());PC && (PC->IsInputKeyDown(BBSBGamepad::Jump) || PC->WasInputKeyJustPressed(BBSBGamepad::Jump)) && !PC->IsInputKeyDown(EKeys::SpaceBar) && !PC->WasInputKeyJustPressed(EKeys::SpaceBar))return;
 	if (Traversal) Traversal->TryJump();
 }
 
@@ -331,13 +335,18 @@ void ABBSBCharacter::CombatVerify()
 	GetWorld()->SpawnActor<ABBSBCombatVerification>();
 #endif
 }
-void ABBSBCharacter::CombatLabKey(FString KeyName,bool bPressed)
+void ABBSBCharacter::CombatLabKey(FString KeyName,bool bPressed,float AxisAmount)
 {
 #if !UE_BUILD_SHIPPING
 	const FKey Key{FName(*KeyName)};
-	const TArray<FKey> Allowed={EKeys::LeftMouseButton,EKeys::RightMouseButton,EKeys::MiddleMouseButton,EKeys::LeftControl,EKeys::RightControl,EKeys::SpaceBar,EKeys::MouseScrollUp,EKeys::MouseScrollDown,EKeys::M,EKeys::Enter,EKeys::F,EKeys::Tab,EKeys::Escape,EKeys::Seven,EKeys::F1,EKeys::F2,EKeys::F3,EKeys::F4,EKeys::F5,EKeys::F6,EKeys::F7,EKeys::One,EKeys::Two,EKeys::Three,EKeys::Four,EKeys::Five,EKeys::Six,EKeys::Q,EKeys::E,EKeys::W,EKeys::A,EKeys::S,EKeys::D,EKeys::LeftShift,EKeys::RightShift,EKeys::R,EKeys::BackSpace};
-	if (Allowed.Contains(Key))
-		if (APlayerController* PC=Cast<APlayerController>(GetController())) PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key,bPressed ? IE_Pressed : IE_Released,bPressed ? 1.f : 0.f));
+	const TArray<FKey> Allowed={EKeys::LeftMouseButton,EKeys::RightMouseButton,EKeys::MiddleMouseButton,EKeys::LeftControl,EKeys::RightControl,EKeys::SpaceBar,EKeys::MouseScrollUp,EKeys::MouseScrollDown,EKeys::M,EKeys::Enter,EKeys::F,EKeys::Tab,EKeys::Escape,EKeys::Seven,EKeys::F1,EKeys::F2,EKeys::F3,EKeys::F4,EKeys::F5,EKeys::F6,EKeys::F7,EKeys::One,EKeys::Two,EKeys::Three,EKeys::Four,EKeys::Five,EKeys::Six,EKeys::Q,EKeys::E,EKeys::W,EKeys::A,EKeys::S,EKeys::D,EKeys::LeftShift,EKeys::RightShift,EKeys::R,EKeys::BackSpace,EKeys::Gamepad_Special_Right};
+	if (Key.IsGamepadKey() || Allowed.Contains(Key))
+		if (APlayerController* PC=Cast<APlayerController>(GetController()))
+   {
+    const EInputEvent Event = Key.IsAnalog() ? IE_Axis : bPressed ? IE_Pressed : IE_Released;
+    const float Amount = bPressed ? (Key.IsAnalog() ? FMath::Clamp(AxisAmount,-1.f,1.f) : 1.f) : 0.f;
+    PC->InputKey(FInputKeyEventArgs::CreateSimulated(Key,Event,Amount));
+   }
 #endif
 }
 void ABBSBCharacter::CombatFormationVerify()

@@ -1,4 +1,5 @@
 #include "Stage01/BBSBOpening.h"
+#include "Input/BBSBGamepad.h"
 #include "Stage01/BBSBStage01.h"
 #include "BBSBCharacter.h"
 #include "Caravan/BBSBCaravan.h"
@@ -18,6 +19,9 @@
 #include "Components/ProgressBar.h"
 #include "Brushes/SlateColorBrush.h"
 #include "UI/BBSBPaperTheme.h"
+#include "UI/BBSBInputGlyph.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -47,11 +51,14 @@ TSharedRef<SWidget> UBBSBOpeningSkipPrompt::RebuildWidget()
 {
  SetVisibility(ESlateVisibility::HitTestInvisible);
  auto* Root=WidgetTree->ConstructWidget<UCanvasPanel>();WidgetTree->RootWidget=Root;
+ auto* Row=WidgetTree->ConstructWidget<UHorizontalBox>();
+ SkipKey=BBSBInputGlyph::Add(WidgetTree,Row,TEXT("OpeningSkipKey"),EKeys::SpaceBar,BBSBGamepad::Menu);
  auto* Label=WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(),TEXT("SkipHoldLabel"));
- Label->SetText(NSLOCTEXT("BBSBOpening", "SkipPrompt", "건너뛰기 (Space)"));
+ Label->SetText(NSLOCTEXT("BBSBOpening", "SkipHoldAction", "길게 눌러 건너뛰기"));
  FSlateFontInfo Font=FCoreStyle::GetDefaultFontStyle("Regular",17);Font.OutlineSettings.OutlineSize=2;Font.OutlineSettings.OutlineColor=BBSBPaper::Ink();
  Label->SetFont(Font);Label->SetColorAndOpacity(BBSBPaper::Paper());
- auto* LabelSlot=Root->AddChildToCanvas(Label);LabelSlot->SetAnchors(FAnchors(1,1));LabelSlot->SetAlignment(FVector2D(1,1));LabelSlot->SetPosition(FVector2D(-38,-32));LabelSlot->SetAutoSize(true);
+ Row->AddChildToHorizontalBox(Label)->SetVerticalAlignment(VAlign_Center);
+ auto* LabelSlot=Root->AddChildToCanvas(Row);LabelSlot->SetAnchors(FAnchors(1,1));LabelSlot->SetAlignment(FVector2D(1,1));LabelSlot->SetPosition(FVector2D(-38,-32));LabelSlot->SetAutoSize(true);
  HoldBar=WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(),TEXT("SkipHoldProgress"));
  FProgressBarStyle Style;
  Style.SetBackgroundImage(FSlateColorBrush(BBSBPaper::Ink().CopyWithNewOpacity(.8f)));
@@ -73,6 +80,11 @@ void UBBSBOpeningSkipPrompt::SetHoldProgress(float Progress)
  if(!HoldBar)return;
  HoldBar->SetPercent(Progress);
  HoldBar->SetVisibility(Progress>0.f ? ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
+}
+
+void UBBSBOpeningSkipPrompt::NoteSkipKey(const FKey& Key)
+{
+ if(SkipKey)SkipKey->NoteInput(Key);
 }
 
 ABBSBStage01Opening::ABBSBStage01Opening()
@@ -109,8 +121,10 @@ bool ABBSBStage01Opening::Start(ABBSBStage01Director* Story,ABBSBCharacter* Char
  Mesh->SetDisablePostProcessBlueprint(true);Mesh->SetAnimationMode(EAnimationMode::AnimationSingleNode);
  SceneCamera=GetWorld()->SpawnActor<ACameraActor>();SceneCamera->GetCameraComponent()->SetFieldOfView(Presentation->CameraFOV);SceneCamera->GetCameraComponent()->bConstrainAspectRatio=false;UpdateCamera(0);PC->SetViewTarget(SceneCamera);PC->PlayerCameraManager->StartCameraFade(1,0,.45f,FLinearColor::Black,false,false);
  Controls=NewObject<UInputComponent>(this,TEXT("OpeningClickControls"));Controls->RegisterComponent();Controls->Priority=100;Controls->bBlockInput=true;
- Controls->BindKey(EKeys::LeftMouseButton,IE_Pressed,this,&ABBSBStage01Opening::Squeak);Controls->BindKey(EKeys::LeftMouseButton,IE_DoubleClick,this,&ABBSBStage01Opening::Squeak);
- for(const FKey& Key:{EKeys::SpaceBar,EKeys::Gamepad_Special_Right})
+ for (const FKey& Key : {EKeys::LeftMouseButton, BBSBGamepad::Primary})
+  Controls->BindKey(Key,IE_Pressed,this,&ABBSBStage01Opening::Squeak);
+ Controls->BindKey(EKeys::LeftMouseButton,IE_DoubleClick,this,&ABBSBStage01Opening::Squeak);
+ for(const FKey& Key:{EKeys::SpaceBar,BBSBGamepad::Menu})
  {
   Controls->BindKey(Key,IE_Pressed,this,&ABBSBStage01Opening::BeginSkipHold);
   Controls->BindKey(Key,IE_Released,this,&ABBSBStage01Opening::EndSkipHold).bExecuteWhenPaused=true;
@@ -118,7 +132,9 @@ bool ABBSBStage01Opening::Start(ABBSBStage01Director* Story,ABBSBCharacter* Char
  PC->PushInputComponent(Controls);
  SkipPrompt=CreateWidget<UBBSBOpeningSkipPrompt>(PC,UBBSBOpeningSkipPrompt::StaticClass());if(SkipPrompt)SkipPrompt->AddToViewport(1000);
  // Capture Escape above the scene blocker so the ordinary pause menu remains available.
- auto& Pause=Controls->BindKey(EKeys::Escape,IE_Pressed,UBBSBSessionSubsystem::Get(this),&UBBSBSessionSubsystem::OpenMenu);Pause.bExecuteWhenPaused=true;
+ Controls->BindKey(EKeys::Escape,IE_Pressed,UBBSBSessionSubsystem::Get(this),&UBBSBSessionSubsystem::OpenMenu).bExecuteWhenPaused=true;
+ for (const FKey& Key : {EKeys::Gamepad_FaceButton_Right, EKeys::Gamepad_FaceButton_Bottom})
+  Controls->BindKey(Key,IE_Pressed,this,&ABBSBStage01Opening::HandleMenuPadButton).bExecuteWhenPaused=true;
  Prop(TEXT("OpenNotebook"),DeskOrigin+FVector(34,-50,85),FVector(.64,.42,.012),TEXT("/Game/BBSB/Stage01/Materials/MI_Paper.MI_Paper"));
  Prop(TEXT("NotebookSpine"),DeskOrigin+FVector(34,-50,86),FVector(.018,.42,.014),TEXT("/Game/BBSB/Stage01/Materials/MI_Rose.MI_Rose"));
  for(int I=0;I<6;++I)Prop(FName(*FString::Printf(TEXT("InkLine%d"),I)),DeskOrigin+FVector(42,-64+I*4,86),FVector(.25,.006,.002),TEXT("/Game/BBSB/Stage01/Materials/MI_Dark.MI_Dark"));
@@ -132,6 +148,12 @@ void ABBSBStage01Opening::ChangeBeat(EBBSBOpeningBeat Next)
  UAnimSequence* Clip=Beat==EBBSBOpeningBeat::Writing ? Presentation->Writing:Beat==EBBSBOpeningBeat::Tap ? Presentation->Tap:Beat==EBBSBOpeningBeat::Bandage ? Presentation->Bandage:Presentation->Stand;
  Player->GetMesh()->PlayAnimation(Clip,Beat==EBBSBOpeningBeat::Writing);NextScribble=BeatStarted+.45;
 }
+void ABBSBStage01Opening::HandleMenuPadButton(FKey Key)
+{
+ if (Key == BBSBGamepad::Confirm()) Squeak();
+ else if (auto* Session = UBBSBSessionSubsystem::Get(this)) Session->OpenMenu();
+}
+
 void ABBSBStage01Opening::Squeak()
 {
  if(!bActive || Beat!=EBBSBOpeningBeat::Writing || !bWritingReady || GetWorld()->IsPaused())return;
@@ -141,6 +163,7 @@ void ABBSBStage01Opening::BeginSkipHold(FKey Key)
 {
  if(!bActive || SkipHoldKey.IsValid() || GetWorld()->IsPaused())return;
  SkipHoldKey=Key;
+ if(SkipPrompt)SkipPrompt->NoteSkipKey(Key);
  SkipHoldStarted=GetWorld()->GetRealTimeSeconds();
 }
 

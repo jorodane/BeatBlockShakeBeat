@@ -1,4 +1,6 @@
 #include "Hunting/BBSBInventoryWidget.h"
+#include "BBSBPlayerController.h"
+#include "Input/BBSBGamepad.h"
 #include "Hunting/BBSBHunting.h"
 #include "Hunting/BBSBItem.h"
 #include "Hunting/BBSBItemIcon.h"
@@ -91,7 +93,7 @@ void UBBSBInventoryWidget::RegisterMenuKeys()
  if(!MenuKeys)
  {
   MenuKeys=NewObject<UInputComponent>(this,TEXT("InventoryKeys"));MenuKeys->Priority=1000;MenuKeys->bBlockInput=false;MenuKeys->RegisterComponentWithWorld(GetWorld());
-  const TArray<FKey> Keys={EKeys::Tab,EKeys::Escape,EKeys::Enter,EKeys::Left,EKeys::Right,EKeys::Up,EKeys::Down,EKeys::Gamepad_DPad_Left,EKeys::Gamepad_DPad_Right,EKeys::Gamepad_DPad_Up,EKeys::Gamepad_DPad_Down,EKeys::Gamepad_FaceButton_Bottom,EKeys::Gamepad_FaceButton_Right,EKeys::PageUp,EKeys::PageDown,EKeys::Gamepad_LeftShoulder,EKeys::Gamepad_RightShoulder};
+  const TArray<FKey> Keys={EKeys::Tab,EKeys::Escape,EKeys::Enter,EKeys::Left,EKeys::Right,EKeys::Up,EKeys::Down,EKeys::Gamepad_DPad_Left,EKeys::Gamepad_DPad_Right,EKeys::Gamepad_DPad_Up,EKeys::Gamepad_DPad_Down,EKeys::Gamepad_FaceButton_Bottom,EKeys::Gamepad_FaceButton_Right,EKeys::PageUp,EKeys::PageDown,EKeys::Gamepad_LeftShoulder,EKeys::Gamepad_RightShoulder,BBSBGamepad::Inventory,BBSBGamepad::Interact};
   for(const auto& Key:Keys) { FInputKeyBinding Binding(FInputChord(Key),IE_Pressed);Binding.bConsumeInput=true;Binding.KeyDelegate.GetDelegateForManualSet().BindUObject(this,&UBBSBInventoryWidget::HandleMenuKey,Key);MenuKeys->KeyBindings.Add(MoveTemp(Binding)); }
  }
  PC->PushInputComponent(MenuKeys);MenuInputOwner=PC;
@@ -184,22 +186,38 @@ FReply UBBSBInventoryWidget::NativeOnMouseWheel(const FGeometry& G,const FPointe
 }
 FReply UBBSBInventoryWidget::NativeOnMouseMove(const FGeometry& G,const FPointerEvent& E)
 {
- const auto P=G.AbsoluteToLocal(E.GetScreenSpacePosition());bPointerInside=true;if(!P.Equals(Pointer,.1f))bKeyboardMode=false;Pointer=P;
+ const auto P=G.AbsoluteToLocal(E.GetScreenSpacePosition());bPointerInside=true;
+ if(!P.Equals(Pointer,.1f))
+ {
+  bKeyboardMode=false;
+  if (auto* PC=Cast<ABBSBPlayerController>(GetOwningPlayer())) PC->NoteInputDevice(EKeys::MouseX);
+ }
+ Pointer=P;
  HoverIndex=GrowthPage>0 ? GrowthControlAt(Pointer):PointerSlot(Layout(G),Pointer);if(!bKeyboardMode && HoverIndex!=INDEX_NONE)FocusIndex=HoverIndex;InvalidateLayoutAndVolatility();return FReply::Unhandled();
 }
 void UBBSBInventoryWidget::NativeOnMouseLeave(const FPointerEvent& E) { bPointerInside=false;HoverIndex=INDEX_NONE;InvalidateLayoutAndVolatility();Super::NativeOnMouseLeave(E); }
 FReply UBBSBInventoryWidget::NativeOnKeyDown(const FGeometry&,const FKeyEvent& E) { return ProcessMenuKey(E.GetKey()) ? FReply::Handled():FReply::Unhandled(); }
 bool UBBSBInventoryWidget::ProcessMenuKey(FKey K)
 {
- if(K==EKeys::Tab) { ResetInteraction();if(Hunting)Hunting->CloseInventory(); }
- else if(K==EKeys::Escape || K==EKeys::Gamepad_FaceButton_Right) { if(DismantleConfirmation.IsValid()) { DismantleConfirmation.Invalidate();InvalidateLayoutAndVolatility(); }else if(bSortOpen) { bSortOpen=false;UpdatePointerSurface();InvalidateLayoutAndVolatility(); }else if(HasCarriedItem()) { HeldId.Invalidate();HeldModule=NAME_None;bHoldingCompanionPosition=false;UpdatePointerSurface();InvalidateLayoutAndVolatility(); }else if(Hunting)Hunting->CloseInventory(); }
+ if (auto* PC = Cast<ABBSBPlayerController>(GetOwningPlayer())) PC->NoteInputDevice(K);
+ if(K==EKeys::Tab || K==BBSBGamepad::Inventory) { ResetInteraction();if(Hunting)Hunting->CloseInventory(); }
+ else if (K==BBSBGamepad::Interact)
+ {
+  if (auto* P=Cast<ABBSBCharacter>(GetOwningPlayerPawn()); GrowthPage==2 && P && P->EquipmentGrowth)
+   P->EquipmentGrowth->SortBunniarInventory();
+  else if (GrowthPage==0 && Hunting) Hunting->SortInventory();
+  bSortOpen=false;
+  UpdatePointerSurface();
+  InvalidateLayoutAndVolatility();
+ }
+ else if(K==EKeys::Escape || K==BBSBGamepad::Cancel()) { if(DismantleConfirmation.IsValid()) { DismantleConfirmation.Invalidate();InvalidateLayoutAndVolatility(); }else if(bSortOpen) { bSortOpen=false;UpdatePointerSurface();InvalidateLayoutAndVolatility(); }else if(HasCarriedItem()) { HeldId.Invalidate();HeldModule=NAME_None;bHoldingCompanionPosition=false;UpdatePointerSurface();InvalidateLayoutAndVolatility(); }else if(Hunting)Hunting->CloseInventory(); }
  else if(K==EKeys::PageUp || K==EKeys::Gamepad_LeftShoulder)SetGrowthPage((GrowthPage+2)%3);
  else if(K==EKeys::PageDown || K==EKeys::Gamepad_RightShoulder)SetGrowthPage((GrowthPage+1)%3);
  else if(K==EKeys::Left || K==EKeys::Gamepad_DPad_Left)Navigate(-1,0);
  else if(K==EKeys::Right || K==EKeys::Gamepad_DPad_Right)Navigate(1,0);
  else if(K==EKeys::Up || K==EKeys::Gamepad_DPad_Up)Navigate(0,-1);
  else if(K==EKeys::Down || K==EKeys::Gamepad_DPad_Down)Navigate(0,1);
- else if(K==EKeys::Enter || K==EKeys::Gamepad_FaceButton_Bottom) { bKeyboardMode=true;if(bSortOpen) { if(Hunting)Hunting->SortInventory();bSortOpen=false;UpdatePointerSurface();InvalidateLayoutAndVolatility(); }else if(GrowthPage>0)ActivateGrowthControl(FocusIndex);else ActivateSlot(FocusIndex); }
+ else if(K==EKeys::Enter || K==BBSBGamepad::Confirm()) { bKeyboardMode=true;if(bSortOpen) { if(Hunting)Hunting->SortInventory();bSortOpen=false;UpdatePointerSurface();InvalidateLayoutAndVolatility(); }else if(GrowthPage>0)ActivateGrowthControl(FocusIndex);else ActivateSlot(FocusIndex); }
  else return false;
  return true;
 }

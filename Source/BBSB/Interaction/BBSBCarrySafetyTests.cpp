@@ -23,11 +23,15 @@ bool FBBSBCarryRiderTest::RunTest(const FString&)
  TestTrue(TEXT("A nearby player can pick up an ordinary crate"),Prop->CanBeCarriedBy(Rider));
  Rider->SetActorLocation(At+FVector(0,0,167));Rider->SetBase(Prop->Body);
  TestFalse(TEXT("A rider cannot remove their own moving base"),Prop->CanBeCarriedBy(Rider));
+ TestTrue(TEXT("A standing rider is told to step off"), Prop->CarryUnavailableReason(Rider).EqualTo(
+  NSLOCTEXT("BBSBInteraction", "CarryStandingOnObject", "물건 위에서 내려와야 합니다.")));
  Rider->SetBase(static_cast<UPrimitiveComponent*>(nullptr));
  TestFalse(TEXT("The landing frame is protected before the base is assigned"),Prop->CanBeCarriedBy(Rider));
  Rider->SetActorLocation(At);
  Prop->Body->SetCollisionResponseToChannel(ECC_Pawn,ECR_Ignore);
  TestFalse(TEXT("A cached Pawn ignore cannot hide penetration from pickup validation"),Prop->CanBeCarriedBy(Rider));
+ TestTrue(TEXT("A player intersecting the prop gets the too-close reason"), Prop->CarryUnavailableReason(Rider).EqualTo(
+  NSLOCTEXT("BBSBInteraction", "CarryTooClose", "너무 가깝습니다.")));
  Rider->SetActorLocation(At+FVector(0,0,250));
  TestTrue(TEXT("An airborne player above the crate can still pick it up"),Prop->CanBeCarriedBy(Rider));
  W->DestroyActor(Rider,false,false);W->DestroyActor(Prop,false,false);return !HasAnyErrors();

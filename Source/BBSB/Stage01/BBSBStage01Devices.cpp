@@ -4,6 +4,7 @@
 #include "Interaction/BBSBClimbable.h"
 #include "Interaction/BBSBConditions.h"
 #include "Interaction/BBSBDraggable.h"
+#include "Interaction/BBSBLootChest.h"
 #include "Caravan/BBSBCaravan.h"
 #include "Caravan/BBSBBunniarAnimation.h"
 #include "Combat/BBSBCombatVisuals.h"
@@ -32,6 +33,10 @@ ABBSBStage01Device::ABBSBStage01Device()
  Conditions = CreateDefaultSubobject<UBBSBConditionReceiver>(TEXT("Conditions"));
  // Preserve the subobject name for existing maps; it no longer represents an abstract cube handle.
  Body=CreateDefaultSubobject<UStaticMeshComponent>(TEXT("BrassHandle"));Body->SetupAttachment(RootComponent);Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+ HatchEntrance=CreateDefaultSubobject<USphereComponent>(TEXT("HatchEntrance"));HatchEntrance->SetupAttachment(RootComponent);
+ HatchEntrance->InitSphereRadius(48.f);HatchEntrance->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+ HatchEntrance->SetCollisionResponseToAllChannels(ECR_Ignore);HatchEntrance->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);
+ HatchEntrance->SetGenerateOverlapEvents(false);HatchEntrance->SetCanEverAffectNavigation(false);
  Label=CreateDefaultSubobject<UTextRenderComponent>(TEXT("ActionLabel"));Label->SetupAttachment(RootComponent);Label->SetRelativeLocation(FVector(0,0,65));Label->SetWorldSize(18);Label->SetHorizontalAlignment(EHTA_Center);Label->SetTextRenderColor(FColor(239,225,200));Label->SetHiddenInGame(true);
  LadderGeometry=CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("LadderRailsAndRungs"));LadderGeometry->SetupAttachment(RootComponent);
  LadderExtension=CreateDefaultSubobject<UInstancedStaticMeshComponent>(TEXT("SlidingLadderSection"));LadderExtension->SetupAttachment(RootComponent);
@@ -63,13 +68,29 @@ void ABBSBStage01Device::BeginPlay()
  Super::BeginPlay();
  if(NodeId.IsNone())NodeId=GetFName();
  if(!Director)for(TActorIterator<ABBSBStage01Director> It(GetWorld());It;++It) { Director=*It;break; }
- RebuildPhysicalPresentation();CaptureSurfaceHomes();RegisterPhysicalSurfaces();Label->SetText(Title);
+ if(UsesLootChest())
+ {
+  SetActorTickEnabled(false);
+  LootChest->OnLootGranted.AddUniqueDynamic(this,&ABBSBStage01Device::OnChestLootGranted);
+ }
+ else
+ {
+  RebuildPhysicalPresentation();CaptureSurfaceHomes();RegisterPhysicalSurfaces();Label->SetText(Title);
+ }
  if(Director)Director->RegisterDevice(this);
+}
+void ABBSBStage01Device::OnChestLootGranted(ABBSBCharacter* Character, UBBSBItemDefinition* Item, int32 Quantity)
+{
+ if(Director && Quantity>0)Director->ReceiveToolChestLoot(this,Character,Item);
 }
 bool ABBSBStage01Device::IsDirectDrag() const
 {
  return Kind==EBBSBStage01Node::CabinDoor || Kind==EBBSBStage01Node::LowerLadder || Kind==EBBSBStage01Node::Trapdoor ||
   Kind==EBBSBStage01Node::CargoLever || Kind==EBBSBStage01Node::LightLever || Kind==EBBSBStage01Node::ReadyGate;
+}
+bool ABBSBStage01Device::IsHatchOpen() const
+{
+ return Kind==EBBSBStage01Node::Trapdoor && bSolved && Painted>=.9999f;
 }
 void ABBSBStage01Device::SetSolved(bool Value)
 {
@@ -114,7 +135,8 @@ bool ABBSBStage01Device::BunniarQuickUse_Implementation(ABBSBBunniarCompanion* B
  {
  case EBBSBStage01Node::CabinDoor:return false;
  case EBBSBStage01Node::CargoLever:case EBBSBStage01Node::LightLever:case EBBSBStage01Node::ReadyGate:return bSolved ? (Use(),true):false;
- case EBBSBStage01Node::LowerLadder:case EBBSBStage01Node::Trapdoor:return bSolved ? (Use(),true):false;
+ case EBBSBStage01Node::LowerLadder:return bSolved ? (Use(),true):false;
+ case EBBSBStage01Node::Trapdoor:return IsHatchOpen() && Use();
  default:Use();return true;
  }
 }
@@ -168,7 +190,8 @@ bool ABBSBStage01Device::Use()
   if(Kind==EBBSBStage01Node::ClimbLadder || (Kind==EBBSBStage01Node::LowerLadder && bSolved))return MountLadder();
   SetSolved(true);return true;
  }
- if(Kind==EBBSBStage01Node::Trapdoor && bSolved && Painted>.98f)return Director->MoveAlongLadder(DestinationPoint(),1.5f,60,GetActorLocation());
+ if(Kind==EBBSBStage01Node::Trapdoor && bSolved)
+  return IsHatchOpen() && Director->MoveAlongLadder(DestinationPoint(),1.5f,60,GetActorLocation());
  return Director->UseDevice(this);
 }
 void ABBSBStage01NPC::BeginPlay()
@@ -186,10 +209,35 @@ ABBSBStage01CarrySinger::ABBSBStage01CarrySinger()
  GrabSurface=CreateDefaultSubobject<USphereComponent>(TEXT("BunniarGrabSurface"));GrabSurface->SetupAttachment(BunniarMesh);
  GrabSurface->InitSphereRadius(54.f);GrabSurface->SetRelativeLocation(FVector(0,0,75));
  GrabSurface->SetCollisionEnabled(ECollisionEnabled::QueryOnly);GrabSurface->SetCollisionResponseToAllChannels(ECR_Ignore);GrabSurface->SetCollisionResponseToChannel(ECC_Visibility,ECR_Block);GrabSurface->SetGenerateOverlapEvents(false);
+ Body->SetVisibility(false);
  Body->SetHiddenInGame(true,false);
  Body->SetCollisionResponseToChannel(ECC_Pawn,ECR_Ignore);
 }
-void ABBSBStage01CarrySinger::BeginPlay() { Super::BeginPlay();SongHome=GetActorLocation(); }
+void ABBSBStage01CarrySinger::OnConstruction(const FTransform& Transform)
+{
+ Super::OnConstruction(Transform);
+ Body->SetVisibility(false);
+#if WITH_EDITOR
+ if(GetWorld() && !GetWorld()->IsGameWorld() && !BunniarMesh->bComponentUseFixedSkelBounds)
+ {
+  BunniarMesh->ComponentTags.AddUnique(TEXT("BBSBEditorMeshBounds"));
+  BunniarMesh->bComponentUseFixedSkelBounds=true;
+  BunniarMesh->UpdateBounds();
+  BunniarMesh->MarkRenderTransformDirty();
+ }
+#endif
+}
+void ABBSBStage01CarrySinger::BeginPlay()
+{
+ if(BunniarMesh->ComponentHasTag(TEXT("BBSBEditorMeshBounds")))
+ {
+  BunniarMesh->bComponentUseFixedSkelBounds=false;
+  BunniarMesh->UpdateBounds();
+  BunniarMesh->MarkRenderTransformDirty();
+ }
+ Super::BeginPlay();
+ SongHome=GetActorLocation();
+}
 UPrimitiveComponent* ABBSBStage01CarrySinger::CarrySurfaceComponent() const { return GrabSurface; }
 bool ABBSBStage01CarrySinger::TraceCarryAim(FVector From,FVector To,FHitResult& Hit) const
 {
@@ -197,7 +245,7 @@ bool ABBSBStage01CarrySinger::TraceCarryAim(FVector From,FVector To,FHitResult& 
  if(!GrabSurface || !GrabSurface->LineTraceComponent(Hit,From,To,Query))return false;
  Hit.bBlockingHit=true;Hit.Distance=FVector::Distance(From,Hit.ImpactPoint);return true;
 }
-FText ABBSBStage01CarrySinger::BunniarInteractionText_Implementation() const { return FText::FromString(TEXT("버니아 집기 · 좌클릭 유지: 운반 · 우클릭: 던지기")); }
+FText ABBSBStage01CarrySinger::BunniarInteractionText_Implementation() const { return FText::FromString(TEXT("버니아 집어서 옮기기")); }
 void ABBSBStage01CarrySinger::BunniarAttached_Implementation(ABBSBBunniarCompanion* Buddy,FVector P,FVector N)
 {
  HeldMeshLocalFrame=BunniarMesh->GetComponentTransform().GetRelativeTransform(GetActorTransform());

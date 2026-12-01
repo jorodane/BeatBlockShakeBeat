@@ -1,4 +1,5 @@
 #include "Save/BBSBSession.h"
+#include "Input/BBSBGamepad.h"
 #include "World/BBSBPlacement.h"
 #include "UI/BBSBGuides.h"
 #include "Stage01/BBSBOpening.h"
@@ -45,7 +46,9 @@ bool UBBSBSessionSubsystem::BindPlayer()
  for(TActorIterator<ABBSBStage01Director> It(W);It;++It)if(It->PlayerCharacter()!=P)return false;
  Player=P;BoundWorld=W;
  auto* PC=Cast<APlayerController>(P->GetController());Controls=NewObject<UInputComponent>(P,TEXT("SessionMenuControls"));Controls->RegisterComponent();Controls->Priority=70;
- auto& Key=Controls->BindKey(EKeys::Escape,IE_Pressed,this,&UBBSBSessionSubsystem::OpenMenu);Key.bExecuteWhenPaused=true;PC->PushInputComponent(Controls);
+ for (const FKey& Key : {EKeys::Escape, BBSBGamepad::Menu})
+  Controls->BindKey(Key,IE_Pressed,this,&UBBSBSessionSubsystem::OpenMenu).bExecuteWhenPaused=true;
+ PC->PushInputComponent(Controls);
  bSwitching=false;NextCheck=FPlatformTime::Seconds()+FMath::Max(.1f,AutoSaveIntervalSeconds);
  if(Pending)
  {
@@ -146,13 +149,13 @@ bool UBBSBSessionSubsystem::ImportLegacy()
   for(TActorIterator<ABBSBStage01Director> It(GetWorld());It;++It)
   {
    auto* D=*It;if(auto* S=Cast<UBBSBStage01Save>(UGameplayStatics::LoadGameFromSlot(D->SaveSlotName,0));S && S->Version==1)
-   { D->Phase=S->Phase;D->Solved=S->Solved;D->Quieted=S->Quieted;D->Tea=S->Tea;D->bRewardGranted=S->bRewardGranted;D->ApplyProgress();D->UpdateTutorialGate(); }
+   { D->Phase=S->Phase;D->Solved=S->Solved;D->Quieted=S->Quieted;D->Tea=S->Tea;D->bRewardGranted=S->bRewardGranted;D->ApplyProgress();D->RestoreToolSelection(FGuid()); }
   }
   Player->Hunting->TickEquipmentLoadout();bGameStarted=true;
  }
  bApplying=false;
  if(!OK) { StatusText=TEXT("기존 기록을 읽을 수 없어요.");if(Menu)Menu->Refresh();return false; }
- if(auto* B=Cast<ABBSBBunniarCompanion>(Player->FieldActions->BunniarEquipment))B->EndOpeningRest();
+ if(auto* B=Cast<ABBSBBunniarCompanion>(Player->FieldActions->BunniarEquipment))B->SnapToPlayerAfterLoad(*Player);
  CloseMenu();SaveNow(TEXT("기존 진행 이어서"),true);return true;
 }
 void UBBSBSessionSubsystem::OpenMenu()

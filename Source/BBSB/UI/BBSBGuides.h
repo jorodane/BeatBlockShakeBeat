@@ -1,5 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "InputCoreTypes.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Tickable.h"
 #include "Engine/DataAsset.h"
@@ -7,7 +8,7 @@
 #include "BBSBGuides.generated.h"
 class AHUD;class UCanvas;class UPrimitiveComponent;class ABBSBCharacter;
 class UVerticalBox;class UTextBlock;class UImage;class UTexture2D;class APlayerController;
-class USizeBox;class UScrollBox;
+class USizeBox;class UScrollBox;class UButton;class UBBSBInputGlyph;
 
 USTRUCT(BlueprintType)
 struct FBBSBGuideStep
@@ -15,7 +16,20 @@ struct FBBSBGuideStep
  GENERATED_BODY()
  UPROPERTY(EditAnywhere,BlueprintReadWrite) FText Name;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,meta=(MultiLine=true)) FText Description;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Input") FKey KeyboardKey;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Input") FKey GamepadKey;
 };
+
+USTRUCT(BlueprintType)
+struct FBBSBGuidePage
+{
+ GENERATED_BODY()
+ UPROPERTY(EditAnywhere,BlueprintReadWrite) FText Title;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,meta=(MultiLine=true)) FText Description;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite) TObjectPtr<UTexture2D> Illustration;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FBBSBGuideStep> Steps;
+};
+
 UCLASS(BlueprintType)
 class BBSB_API UBBSBGuideDefinition : public UDataAsset
 {
@@ -28,6 +42,8 @@ public:
  /** Tutorial artwork shown above the instructions. */
  UPROPERTY(EditAnywhere,BlueprintReadWrite) TObjectPtr<UTexture2D> Illustration;
  UPROPERTY(EditAnywhere,BlueprintReadWrite) TArray<FBBSBGuideStep> Steps;
+ /** When empty, the title, description, illustration and steps above form one page. */
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Guide") TArray<FBBSBGuidePage> Pages;
 };
 
 UCLASS()
@@ -49,6 +65,7 @@ public:
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) bool bGuideOpen=false;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) bool bOpeningActive=false;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) FName SelectedGuide;
+ UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="Guides") int32 SelectedPage=0;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Hints") bool bLearnedMove=false;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Hints") bool bLearnedLook=false;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Hints") float MoveHintAlpha=0;
@@ -66,6 +83,8 @@ public:
  UFUNCTION(BlueprintCallable) bool UnlockAndShow(FName Id);
  UFUNCTION(BlueprintCallable) void OpenNotes();
  UFUNCTION(BlueprintCallable) void SelectGuide(FName Id);
+ UFUNCTION(BlueprintCallable) void SelectPage(int32 PageIndex);
+ UFUNCTION(BlueprintPure) int32 PageCount() const;
  UFUNCTION(BlueprintCallable) void CloseGuide();
  UFUNCTION(BlueprintCallable) void ResetForNewGame();
  UFUNCTION(BlueprintPure) UBBSBGuideDefinition* Definition(FName Id) const;
@@ -78,7 +97,9 @@ private:
  TWeakObjectPtr<UPrimitiveComponent> HintSurface;
  FVector HintPoint=FVector::ZeroVector;
  bool bHintsVisible=false,bDragBothWays=true,bCarryHint=false;
- bool bPausedPrimary=false,bPausedShortcut=false,bReleasedPrimary=false,bReleasedShortcut=false;
+ TSet<FKey> GuideHeldKeys;
+ bool bPausedPrimary=false,bPausedShortcut=false;
+ bool HasSeenGuide(FName Id) const;
  bool CanLearnControls() const;
  void TickHints(ABBSBCharacter* P,float DT);
  bool bFromMenu=false,bOwnPause=false,bOwnMoveIgnore=false,bOwnLookIgnore=false,bPreviousCursor=false;
@@ -101,6 +122,7 @@ class BBSB_API UBBSBGuideNotebook : public UBBSBPaperWidget
 public:
  UPROPERTY() TObjectPtr<UBBSBGuideSubsystem> Guides;
  void Refresh();
+ void RefreshPage();
  void SetNotesMode(bool bOpenAsNotes) { bNotesMode = bOpenAsNotes; }
  bool IsNotesMode() const { return bNotesMode; }
 protected:
@@ -108,12 +130,23 @@ protected:
  virtual FReply NativeOnPreviewKeyDown(const FGeometry& G,const FKeyEvent& E) override;
  virtual FReply NativeOnKeyUp(const FGeometry& G,const FKeyEvent& E) override;
  virtual FReply NativeOnMouseButtonUp(const FGeometry& G,const FPointerEvent& E) override;
+ void UpdateGlyphDevice(FKey Key);
 private:
  UPROPERTY() TObjectPtr<USizeBox> PanelSize;
  UPROPERTY() TObjectPtr<USizeBox> JournalNavigation;
  UPROPERTY() TObjectPtr<UTextBlock> JournalHeader;
  UPROPERTY() TObjectPtr<UVerticalBox> List;
  UPROPERTY() TObjectPtr<UTextBlock> Title;
+ UPROPERTY() TObjectPtr<UTextBlock> PageTitle;
+ UPROPERTY() TObjectPtr<UTextBlock> PageNumber;
+ UPROPERTY() TObjectPtr<UButton> PreviousButton;
+ UPROPERTY() TObjectPtr<UButton> NextButton;
+ UPROPERTY() TObjectPtr<UTextBlock> NextLabel;
+ UPROPERTY() TObjectPtr<UBBSBInputGlyph> PreviousKey;
+ UPROPERTY() TObjectPtr<UBBSBInputGlyph> NextDirectionKey;
+ UPROPERTY() TObjectPtr<UBBSBInputGlyph> AdvanceKey;
+ UPROPERTY() TObjectPtr<UBBSBInputGlyph> CloseKey;
+ UPROPERTY() TObjectPtr<class UHorizontalBox> PageControls;
  UPROPERTY() TObjectPtr<USizeBox> ArtFrame;
  UPROPERTY() TObjectPtr<UImage> Artwork;
  UPROPERTY() TObjectPtr<UScrollBox> DetailScroll;
@@ -121,5 +154,7 @@ private:
  UPROPERTY() TObjectPtr<UVerticalBox> Steps;
  bool bNotesMode = false;
  UPROPERTY() TArray<TObjectPtr<UBBSBGuideClick>> Clicks;
+ UFUNCTION() void PreviousPage();
+ UFUNCTION() void NextPage();
  UFUNCTION() void Dismiss();
 };

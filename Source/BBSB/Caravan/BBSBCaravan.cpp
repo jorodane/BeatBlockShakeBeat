@@ -195,9 +195,9 @@ void ABBSBBunniarCompanion::Tick(float DT)
    const FVector Back=AnimationSet ? AnimationSet->BackContactPoint:FVector(0,-54,70);
    const FVector Contact=Visual->GetRelativeTransform().TransformPosition(Back)*GetActorScale3D();
    SurfaceArrivalAlpha=Transit;
-   if(auto* Object=Cast<ABBSBCarryObject>(SurfaceComponent->GetOwner());Object && Object->bManipulating && !P->FieldActions->IsGestureChannelHeld(1)) { Object->EndManipulation(false);P->FieldActions->SetEquipmentPointerCapture(false); }
+   if(auto* Object=FBBSBCarryMotion::Find(SurfaceComponent->GetOwner());Object && Object->IsManipulating() && !P->FieldActions->IsGestureChannelHeld(1)) { Object->EndManipulation(false);P->FieldActions->SetEquipmentPointerCapture(false); }
    const FVector Goal=SurfacePoint-Q.RotateVector(Contact)+SurfaceNormal*(AnimationSet ? AnimationSet->SurfaceGap:2);
-   auto* Carry=Cast<ABBSBCarryObject>(SurfaceComponent->GetOwner());
+   auto* Carry=FBBSBCarryMotion::Find(SurfaceComponent->GetOwner());
    const bool CarryFlight=Carry && !bSurfaceArrived;
    const bool Following=bAimFollowing || bSurfaceTargetPending || CarryFlight;
    const FQuat Rotation=(CarryFlight || (Following && Transit>=1.f)) ? FMath::QInterpTo(GetActorQuat(),Q,DT,AimFollowInterpSpeed):FQuat::Slerp(SurfaceTransitFrom.GetRotation(),Q,Ease);
@@ -211,7 +211,7 @@ void ABBSBBunniarCompanion::Tick(float DT)
    if(!Reached)
    {
     const auto* Drag=Cast<UBBSBDraggable>(UBBSBInteractable::Find(SurfaceRecipient.Get()));
-    const bool Holding=(Carry && Carry->bCarried) || (bSurfaceArrived && Drag && Drag->IsDragging());
+    const bool Holding=(Carry && Carry->IsCarried()) || (bSurfaceArrived && Drag && Drag->IsDragging());
     SurfaceArrivalAlpha=Holding ? 1.f:0.f;
     // A blocked sweep clamps the visual pose. Once a drag has arrived, its
     // input, range and interaction conditions still govern when to release.
@@ -223,7 +223,7 @@ void ABBSBBunniarCompanion::Tick(float DT)
     bSurfaceArrived=true;
     if(AActor* SurfaceOwner = SurfaceRecipient.Get(); SurfaceOwner && SurfaceOwner->Implements<UBBSBBunniarSurface>())
      IBBSBBunniarSurface::Execute_BunniarArrived(SurfaceOwner, this);
-    if(CarryContact && Carry->bCarried)
+    if(CarryContact && Carry->IsCarried())
     {
      // Stop the body on actual touch; ease the small visual contact correction.
      SurfaceTransitFrom=GetActorTransform();SurfaceTransitAt=T;
@@ -236,15 +236,9 @@ void ABBSBBunniarCompanion::Tick(float DT)
  {
   if (auto* P=Cast<ABBSBCharacter>(UGameplayStatics::GetPlayerCharacter(this,0)))
   {
-   const FRotator R(0,P->GetControlRotation().Yaw,0);
-   Target=bEquipped ? P->FieldActions->FieldEquipmentRestTransform().GetLocation():P->GetActorLocation()+R.RotateVector(FVector(-40,-65,25+FMath::Sin(T*3)*4));
-   const FVector Face=AnimationSet ? AnimationSet->FaceDirection.GetSafeNormal():FVector::RightVector;
-   const FVector FaceAxis=Visual->GetRelativeTransform().TransformVectorNoScale(Face.IsNearlyZero() ? FVector::RightVector:Face);
-   const FQuat ModelFrame=FRotationMatrix::MakeFromXZ(FaceAxis,Visual->GetRelativeTransform().TransformVectorNoScale(FVector::UpVector)).ToQuat();
-   const FVector Aim=P->FieldActions ? P->FieldActions->VisualAimPoint():GetActorLocation()+R.Vector()*1000;
-   const auto* PC=Cast<APlayerController>(P->GetController());
-   const bool ForwardGaze=(PC && PC->bShowMouseCursor) || (P->Hunting && P->Hunting->bInventoryOpen);
-   const FQuat Look=FRotationMatrix::MakeFromXZ(ForwardGaze ? P->GetActorForwardVector():(Aim-Target).GetSafeNormal(),FVector::UpVector).ToQuat()*ModelFrame.Inverse();
+   const FTransform Follow=FollowingPose(*P,T,NormalScale);
+   Target=Follow.GetLocation();
+   const FQuat Look=Follow.GetRotation();
    SetActorRotation(bSurfaceReturning ? FQuat::Slerp(SurfaceTransitFrom.GetRotation(),Look,Ease):FMath::QInterpTo(GetActorQuat(),Look,DT,10));
   }
  }
@@ -265,6 +259,37 @@ void ABBSBBunniarCompanion::Tick(float DT)
  else SetActorLocation(FMath::VInterpTo(GetActorLocation(),Target,DT,10));
  if(bSurfaceReturning && Transit>=1) bSurfaceReturning=false;
  if (BandageA->GetMaterial(0)==Caravan::Mesh(TEXT("Cube"))->GetMaterial(0)) { BBSBCombatVisuals::Tint(BandageA,FLinearColor(.92f,.83f,.69f)); BBSBCombatVisuals::Tint(BandageB,FLinearColor(.92f,.83f,.69f)); }
+}
+
+FTransform ABBSBBunniarCompanion::FollowingPose(const ABBSBCharacter& Player,float Time,float Scale) const
+{
+ const FRotator View(0,Player.GetControlRotation().Yaw,0);
+ const FVector Target=bEquipped ? Player.FieldActions->FieldEquipmentRestTransform().GetLocation():
+  Player.GetActorLocation()+View.RotateVector(FVector(-40,-65,25+FMath::Sin(Time*3)*4));
+ const FVector Face=AnimationSet ? AnimationSet->FaceDirection.GetSafeNormal():FVector::RightVector;
+ const FVector FaceAxis=Visual->GetRelativeTransform().TransformVectorNoScale(Face.IsNearlyZero() ? FVector::RightVector:Face);
+ const FQuat Model=FRotationMatrix::MakeFromXZ(FaceAxis,Visual->GetRelativeTransform().TransformVectorNoScale(FVector::UpVector)).ToQuat();
+ const FVector Aim=Player.FieldActions ? Player.FieldActions->VisualAimPoint():GetActorLocation()+View.Vector()*1000;
+ const auto* PC=Cast<APlayerController>(Player.GetController());
+ const bool bForwardGaze=(PC && PC->bShowMouseCursor) || (Player.Hunting && Player.Hunting->bInventoryOpen);
+ const FQuat Look=FRotationMatrix::MakeFromXZ(bForwardGaze ? Player.GetActorForwardVector():(Aim-Target).GetSafeNormal(),FVector::UpVector).ToQuat()*Model.Inverse();
+ return FTransform(Look,Target,FVector(Scale));
+}
+
+void ABBSBBunniarCompanion::SnapToPlayerAfterLoad(ABBSBCharacter& Player)
+{
+ bOpeningRest=false;
+ bFollowing=true;
+ bSurfaceReturning=false;
+ bEquipped=bLastEquipped=Player.FieldActions->FieldEquipment==this;
+ const float Scale=bEquipped ? (AnimationSet ? AnimationSet->EquippedScale:.175f):(AnimationSet ? AnimationSet->CompanionScale:.12f);
+ FTransform Pose=FollowingPose(Player,GetWorld()->GetTimeSeconds(),Scale);
+ const bool bClear=Player.FieldActions->ResolveRestEquipmentPose(Pose,RestClearanceBounds(),this,true,false);
+ SetActorTransform(Pose,false,nullptr,ETeleportType::TeleportPhysics);
+ SurfaceTransitFrom=Pose;
+ SurfaceTransitAt=GetWorld()->GetTimeSeconds();
+ bRestOccluded=!bClear;
+ SetActorHiddenInGame(bRestOccluded);
 }
 
 ABBSBCaravanPerformer::ABBSBCaravanPerformer()

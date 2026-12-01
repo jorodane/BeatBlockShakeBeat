@@ -12,7 +12,7 @@
 #include "BBSBFieldActions.generated.h"
 
 class ACharacter;
-class ABBSBCarryObject;
+class FBBSBCarryMotion;
 struct FCollisionQueryParams;
 class UCameraComponent;
 class UStaticMeshComponent;
@@ -138,7 +138,7 @@ public:
  UFUNCTION(BlueprintPure,Category="BBSB|Equipment|Presentation") bool HasQueuedWheelPreview() const { return QueuedWheelTravel!=0; }
  int32 EquipmentPreviewDirection() const { return QueuedWheelTravel!=0 ? QueuedWheelDirection:EquipmentWheelTravelDirection; }
  UFUNCTION(BlueprintCallable,Category="BBSB|Equipment") bool CycleEquipmentWheel(int32 Direction);
- /** Raw wheel input: the first notch responds immediately, then two notches per step. */
+ /** Each mouse wheel notch selects the next available weapon in that direction. */
  UFUNCTION(BlueprintCallable,Category="BBSB|Equipment") bool ScrollEquipmentWheel(int32 Direction);
  /** Applied wheel travel in physical slot steps, deliberately not reduced modulo six. */
  UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="BBSB|Equipment|Presentation") int64 EquipmentWheelTravel=0;
@@ -146,6 +146,7 @@ public:
  UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="BBSB|Equipment|Presentation") int32 EquipmentWheelTravelDirection=0;
  void FreezeDeathEquipment(TArray<AActor*>& Out);
  void RestoreDeathEquipment();
+ bool ApplySavedEquipmentSelection(bool bSelectBunniar);
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="BBSB|Equipment") float EquipmentHoldSeconds=.25f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="BBSB|Equipment", meta=(ClampMin="0.001",ClampMax="1")) float EquipmentWheelTimeScale=.025f;
 	UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category="BBSB|Equipment") bool bEquipmentWheelOpen=false;
@@ -260,7 +261,7 @@ public:
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="BBSB|Aim") FLinearColor AttackAimColor=FLinearColor(.98f,.65f,.54f,1);
  void DrawContextAim(AHUD* HUD,UCanvas* Canvas) const;
  void DrawCarryThrowPreview(AHUD* HUD, UCanvas* Canvas) const;
- void CancelCarryThrow(const ABBSBCarryObject* Object);
+ void CancelCarryThrow(const AActor* Object);
  UFUNCTION(BlueprintPure, Category="BBSB|Interaction") bool IsCarryThrowPreviewActive() const;
  UFUNCTION(BlueprintPure,Category="BBSB|Dodge") float DodgeCooldownProgress() const { return FMath::Clamp(1.f-GetDodgeCooldownRemaining()/FMath::Max(.01f,DodgeCooldown),0.f,1.f); }
 	void ExerciseGesture(int32 Index);
@@ -276,11 +277,7 @@ protected:
 	virtual void RegisterComponentTickFunctions(bool bRegister) override;
 
 private:
- double LastEquipmentScrollAt=-1;
- int32 EquipmentScrollDirection=0;
- bool bEquipmentScrollHalf=false;
  bool CanCycleEquipmentWheel() const;
- void ResetEquipmentScrollBurst();
  int64 QueuedWheelTravel=0;
  int32 QueuedWheelTarget=INDEX_NONE,QueuedWheelDirection=0;
  FGuid QueuedWheelInstance;
@@ -304,9 +301,9 @@ private:
  FGuid PresentedWeaponInstance;
  TMap<FGuid,double> LastInstanceBeat;
  FHitResult QuickInteractionHit;FVector QuickInteractionLocalPoint=FVector::ZeroVector;
- TWeakObjectPtr<ABBSBCarryObject> CarryThrowTarget;
- ABBSBCarryObject* HeldBunniarCarry() const;
- ABBSBCarryObject* PreparedCarryThrow() const;
+ TWeakObjectPtr<AActor> CarryThrowTarget;
+ FBBSBCarryMotion* HeldBunniarCarry() const;
+ FBBSBCarryMotion* PreparedCarryThrow() const;
  uint8 BunniarPrimarySources=0;
  FVector2D LastVisiblePointer=FVector2D::ZeroVector;bool bVisiblePointerTracked=false;
  bool BeginBunniarPrimary(uint8 Source);
@@ -433,6 +430,7 @@ private:
  void UpdateHurtSphereGuide();
 	void PrimaryDown(); void PrimaryUp(); void SecondaryDown(); void SecondaryUp();
 	void EquipmentScrollUp();void EquipmentScrollDown();
+ void GamepadCycleEquipment(FKey Key);
  bool bDeathEquipmentFrozen=false;
 	void ToggleHelp();
 	void BeginGesture(int32 Channel);

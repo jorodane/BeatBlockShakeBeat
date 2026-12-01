@@ -1,4 +1,6 @@
 #include "Hunting/BBSBHunting.h"
+#include "Input/BBSBGamepad.h"
+#include "Hunting/BBSBFieldLoot.h"
 #include "Hunting/BBSBLootPickup.h"
 #include "BBSBCharacter.h"
 #include "Caravan/BBSBCaravan.h"
@@ -16,26 +18,21 @@
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
-void UBBSBHuntingComponent::RegisterLoot(ABBSBLootPickup* Loot)
-{ if(IsValid(Loot))LootActors.Add(Loot); }
-void UBBSBHuntingComponent::UnregisterLoot(ABBSBLootPickup* Loot)
-{ LootActors.Remove(Loot); }
-void UBBSBHuntingComponent::IgnoreLoot(FCollisionQueryParams& Query) const
-{ for(const auto& Weak:LootActors)if(Weak.IsValid())Query.AddIgnoredActor(Weak.Get()); }
 bool UBBSBHuntingComponent::TryBeginCollection(bool bFromAimFollow)
 {
  if(!Player || !Player->FieldActions || Player->FieldActions->InteractionEquipment()!=Player->FieldActions->BunniarEquipment)return false;
- FHitResult Hit;if(!Player->FieldActions->TraceEquipmentAim(Hit))return false;
- auto* Loot=Cast<ABBSBLootPickup>(Hit.GetActor());if(!Loot || !Loot->IsAvailable())return false;
+ FVector Point;
+ const int32 Id=TraceCollectionHit(Point);
+ if(Id==INDEX_NONE)return false;
  const auto* Buddy=Cast<ABBSBBunniarCompanion>(Player->FieldActions->BunniarEquipment);
- if(!Buddy || !LootVisible(Loot,Buddy->Visual->Bounds.Origin))return false;
+ if(!Buddy || !LootVisible(Point,Buddy->Visual->Bounds.Origin))return false;
  const bool FollowingOwnCommand=bFromAimFollow && Buddy && Buddy->bAimFollowing && Player->FieldActions->IsGestureChannelHeld(0) &&
   !Player->FieldActions->bEquipmentInputBlocked && !Player->FieldActions->IsDodging() && !Player->Traversal->IsWireTraversalActive() && !Player->Traversal->IsParkourActive();
  if(Player->Combat->bDead || Player->Combat->IsStageLocked() || (!FollowingOwnCommand && Player->FieldActions->IsEquipmentActionBusy()))return true;
  bCollectionHeld=true;bVacuuming=false;bBuddyLootReturning=false;
  CollectionStartedAt=GetWorld()->GetTimeSeconds();NextVacuumScanAt=CollectionStartedAt;
- VacuumPoint=Hit.ImpactPoint;VacuumNormal=Hit.ImpactNormal.IsNearlyZero() ? FVector::UpVector:Hit.ImpactNormal;
- Collect(Loot);return true;
+ VacuumPoint=Point;VacuumNormal=FVector::UpVector;
+ Collect(Id);return true;
 }
 void UBBSBHuntingComponent::StopCollection()
 {
@@ -43,17 +40,29 @@ void UBBSBHuntingComponent::StopCollection()
  if((bVacuuming || WasQuick) && Player)
   if(auto* Buddy=Cast<ABBSBBunniarCompanion>(Player->FieldActions->BunniarEquipment);IsValid(Buddy))
   { bBuddyLootReturning=true;BuddyLootReturnFrom=Buddy->GetActorTransform();BuddyLootReturnAt=GetWorld()->GetTimeSeconds(); }
- bCollectionHeld=bVacuuming=bQuickCollection=bQuickInputHeld=bQuickSuctionPending=false;QuickPendingLoot.Reset();SetVacuumVisible(false);
+ bCollectionHeld=bVacuuming=bQuickCollection=bQuickInputHeld=bQuickSuctionPending=false;QuickPendingLoot=INDEX_NONE;SetVacuumVisible(false);
  if(WasActive && !WasQuick && Player && Player->FieldActions)Player->FieldActions->CancelLootGesture();
 }
-bool UBBSBHuntingComponent::TraceCollectionHit(FHitResult& Hit) const
+int32 UBBSBHuntingComponent::TraceCollectionHit(FVector& Point) const
 {
- auto* A=Player ? Player->FieldActions.Get():nullptr;FVector Eye,Direction;if(!A || !A->CursorAimRay(Eye,Direction))return false;
- FCollisionQueryParams Q(SCENE_QUERY_STAT(BBSBQuickLootAim),true,Player);Q.AddIgnoredActor(A->BunniarEquipment);
- for(TActorIterator<ABBSBInkProjectile> It(GetWorld());It;++It)Q.AddIgnoredActor(*It);
- if(!GetWorld()->LineTraceSingleByChannel(Hit,Eye,Eye+Direction*FMath::Max(2500.f,A->WeaponReach+1000.f),ECC_Visibility,Q))return false;
- const auto* Loot=Cast<ABBSBLootPickup>(Hit.GetActor());return Loot && Loot->IsAvailable() && FVector::DistSquared(Player->GetActorLocation(),Loot->GetActorLocation())<=FMath::Square(A->WeaponReach);
+ const auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this);
+ const auto* Actions=Player ? Player->FieldActions.Get():nullptr;
+ FVector Eye,Direction;
+ if(!FieldLoot || !Actions || !Actions->TargetingAimRay(Eye,Direction))return INDEX_NONE;
+ FCollisionQueryParams Query(SCENE_QUERY_STAT(BBSBQuickLootAim),true,Player);
+ Query.AddIgnoredActor(Actions->BunniarEquipment);
+ for(TActorIterator<ABBSBInkProjectile> It(GetWorld());It;++It)Query.AddIgnoredActor(*It);
+ float Best=MAX_flt;
+ return FieldLoot->FindPickup(Eye,Direction,Eye,Player->GetActorLocation()+FVector(0,0,10),
+  Actions->WeaponReach,0.f,0.f,true,Query,Best,Point);
 }
+bool UBBSBHuntingComponent::CanAimAtLoot(int32 LootId) const
+{
+ if(LootId==INDEX_NONE || IsBunniarBusyForCollection() || !Player->FieldActions->IsBunniarControlActive())return false;
+ FVector Point;
+ return TraceCollectionHit(Point)==LootId;
+}
+
 bool UBBSBHuntingComponent::IsBunniarBusyForCollection() const
 {
  if(!Player || !Player->FieldActions || !Player->Traversal)return true;
@@ -62,9 +71,9 @@ bool UBBSBHuntingComponent::IsBunniarBusyForCollection() const
   Player->Traversal->IsWireTraversalActive() || Player->Traversal->IsBunniarTraversalActive() ||
   (A->IsBunniarControlActive() && (A->IsGestureChannelHeld(0) || A->IsGestureChannelHeld(1)));
 }
-bool UBBSBHuntingComponent::TryBeginQuickCollection(ABBSBLootPickup* Loot)
+bool UBBSBHuntingComponent::TryBeginQuickCollection(int32 LootId)
 {
- if(Loot)return BeginQuickCollection(Loot);
+ if(LootId!=INDEX_NONE)return BeginQuickCollection(LootId);
  if(!Player || Player->Combat->bDead || bQuickSuctionPending || (IsBunniarBusyForCollection() && !Player->Traversal->bGliding))return false;
  // An empty tap is only input intent. It owns no Bunniar animation, return,
  // equipment action or glide state until the actual hold threshold is reached.
@@ -74,22 +83,24 @@ void UBBSBHuntingComponent::TickQuickCollectionIntent()
 {
  if(!bQuickSuctionPending)return;
  const auto* PC=Player ? Cast<APlayerController>(Player->GetController()):nullptr;
- if(!PC || !bQuickInputHeld || !PC->IsInputKeyDown(EKeys::F)) { bQuickSuctionPending=bQuickInputHeld=false;return; }
+ if(!PC || !bQuickInputHeld || !BBSBGamepad::IsHeld(PC,EKeys::F,BBSBGamepad::Interact)) { bQuickSuctionPending=bQuickInputHeld=false;return; }
  if(GetWorld()->GetTimeSeconds()-QuickInputStartedAt<VacuumHoldSeconds)return;
- bQuickSuctionPending=false;if(!BeginQuickCollection(nullptr,true))bQuickInputHeld=false;
+ bQuickSuctionPending=false;if(!BeginQuickCollection(INDEX_NONE,true))bQuickInputHeld=false;
 }
-bool UBBSBHuntingComponent::BeginQuickCollection(ABBSBLootPickup* Loot,bool FromHold)
+bool UBBSBHuntingComponent::BeginQuickCollection(int32 LootId,bool FromHold)
 {
  if(Player && Player->Traversal && Player->Traversal->bGliding)
   if(!Player->Traversal->PrepareSurfaceAttachment(true))return false;
- if(!Player || Player->Combat->bDead || IsBunniarBusyForCollection() || (Loot && (!IsValid(Loot) || !Loot->IsAvailable())))return false;
+ const auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this);
+ const auto* Loot=FieldLoot ? FieldLoot->Find(LootId):nullptr;
+ if(!Player || Player->Combat->bDead || IsBunniarBusyForCollection() || (LootId!=INDEX_NONE && (!Loot || !Loot->IsAvailable())))return false;
  auto* Buddy=Player->FieldActions->BunniarEquipment.Get();
- if(Loot && (FVector::DistSquared(Loot->GetActorLocation(),Player->GetActorLocation())>FMath::Square(Player->FieldActions->WeaponReach) || !LootVisible(Loot,Buddy->GetActorLocation())))return false;
+ if(Loot && (FVector::DistSquared(Loot->Location,Player->GetActorLocation())>FMath::Square(Player->FieldActions->WeaponReach) || !LootVisible(Loot->Location,Buddy->GetActorLocation())))return false;
  bCollectionHeld=bQuickCollection=bQuickInputHeld=true;bVacuuming=bBuddyLootReturning=false;
  CollectionStartedAt=GetWorld()->GetTimeSeconds()-(FromHold ? VacuumHoldSeconds:0);NextVacuumScanAt=CollectionStartedAt;
- VacuumPoint=Loot ? Loot->GetActorLocation():Buddy->GetActorLocation()-FVector::UpVector*55;VacuumNormal=FVector::UpVector;QuickTravelFrom=Buddy->GetActorTransform();
- QuickPendingLoot=Loot;
- if(Loot)Collect(Loot);
+ VacuumPoint=Loot ? Loot->Location:Buddy->GetActorLocation()-FVector::UpVector*55;VacuumNormal=FVector::UpVector;QuickTravelFrom=Buddy->GetActorTransform();
+ QuickPendingLoot=LootId;
+ if(Loot)Collect(LootId);
  return true;
 }
 void UBBSBHuntingComponent::QuickCollectDown()
@@ -100,33 +111,45 @@ void UBBSBHuntingComponent::TickQuickCollection(float DT)
 {
  auto* Buddy=Cast<ABBSBBunniarCompanion>(Player->FieldActions->BunniarEquipment);
  if(!Buddy || Buddy->bGliding || Buddy->bSurfaceAttached || Buddy->bAirHovering || Player->Traversal->IsWireTraversalActive()) { StopCollection();return; }
- if(auto* Loot=QuickPendingLoot.Get())
+ if(QuickPendingLoot!=INDEX_NONE)
  {
-  if(Loot->IsAvailable())VacuumPoint=Loot->GetActorLocation();
+  if(const auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this))
+   if(const auto* Loot=FieldLoot->Find(QuickPendingLoot);Loot && Loot->IsAvailable())VacuumPoint=Loot->Location;
   if(GetWorld()->GetTimeSeconds()-CollectionStartedAt<QuickTravelSeconds)return;
-  QuickPendingLoot.Reset();
+  QuickPendingLoot=INDEX_NONE;
  }
- if(!bQuickInputHeld || !Cast<APlayerController>(Player->GetController())->IsInputKeyDown(EKeys::F)) { StopCollection();return; }
+ if(!bQuickInputHeld || !BBSBGamepad::IsHeld(Cast<APlayerController>(Player->GetController()),EKeys::F,BBSBGamepad::Interact)) { StopCollection();return; }
  UpdateVacuum(DT);
 }
-int32 UBBSBHuntingComponent::Collect(ABBSBLootPickup* Loot)
+int32 UBBSBHuntingComponent::CollectLoot(ABBSBLootPickup* Loot)
 {
- if(!IsValid(Loot) || !Loot->IsAvailable())return 0;
+ return IsValid(Loot) ? Collect(Loot->FieldLootId()):0;
+}
+
+int32 UBBSBHuntingComponent::Collect(int32 LootId)
+{
+ auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this);
+ const auto* Loot=FieldLoot ? FieldLoot->Find(LootId):nullptr;
+ if(!Loot || !Loot->IsAvailable())return 0;
+ auto* Item=Loot->Entry.Item.Get();
+ const int32 Quantity=Loot->Entry.Quantity;
  int32 Accepted=0;
- if(Loot->Item->IsFieldResource())
+ if(Item->IsFieldResource())
  {
-  const int64 Amount=int64(Loot->Quantity)*FMath::Max(1,Loot->Item->ResourceValue);
-  const bool Granted=Loot->Item->RewardResource==EBBSBRewardResource::Ecstatic ? CollectEcstatic(Amount,!Loot->bConcertoReward):AddNotes(Amount);
-  if(Granted)Accepted=Loot->Quantity;
+  const int64 Amount=int64(Quantity)*FMath::Max(1,Item->ResourceValue);
+  const bool bGranted=Item->RewardResource==EBBSBRewardResource::Ecstatic ? CollectEcstatic(Amount,!Loot->bConcertoReward):AddNotes(Amount);
+  if(bGranted)Accepted=Quantity;
  }
- else Accepted=Loot->Item->EquipmentKind==EBBSBItemEquipmentKind::Weapon ? (AddWeaponEntry(Loot->WeaponPayload) ? 1:0):AddItem(Loot->Item,Loot->Quantity);
- if(Accepted>0)
- {
-  Loot->TakeQuantity(Accepted);Loot->PlayCollectionFlight(this);
- }
- if(Loot->Quantity>0 && !Loot->Item->IsFieldResource() && GetWorld()->GetTimeSeconds()-LastFullNoticeAt>1.)
- { LastFullNoticeAt=GetWorld()->GetTimeSeconds();StatusNotice=TEXT("가방이 가득 찼어요");StatusUntil=LastFullNoticeAt+2.; }
+ else Accepted=Item->EquipmentKind==EBBSBItemEquipmentKind::Weapon ? (AddWeaponEntry(Loot->Entry) ? 1:0):AddItem(Item,Quantity);
+ if(Accepted>0)FieldLoot->Consume(LootId,Accepted,this);
+ if(Accepted<Quantity && !Item->IsFieldResource())NotifyBagFull();
  return Accepted;
+}
+void UBBSBHuntingComponent::NotifyBagFull()
+{
+ const double Now=GetWorld()->GetTimeSeconds();
+ if(Now-LastFullNoticeAt<=1.)return;
+ LastFullNoticeAt=Now;StatusNotice=TEXT("가방이 가득 찼어요");StatusUntil=Now+2.;
 }
 bool UBBSBHuntingComponent::ResolveVacuumAim(FVector& Point,FVector& Normal) const
 {
@@ -137,18 +160,17 @@ bool UBBSBHuntingComponent::ResolveVacuumAim(FVector& Point,FVector& Normal) con
  const double Distance=FMath::Max(0.,-B+(D>=0 ? FMath::Sqrt(D):0.));
  Point=Eye+Direction*Distance;Normal=-Direction;
  FCollisionQueryParams Query(SCENE_QUERY_STAT(BBSBLootVacuumAim),true,Player);Query.AddIgnoredActor(Actions->BunniarEquipment);
- IgnoreLoot(Query);
  for(TActorIterator<ABBSBInkProjectile> It(GetWorld());It;++It)Query.AddIgnoredActor(*It);
  FHitResult Hit;
  if(GetWorld()->LineTraceSingleByChannel(Hit,Eye,Point,ECC_Visibility,Query))
  { Point=Hit.ImpactPoint;Normal=Hit.ImpactNormal; }
  return true;
 }
-bool UBBSBHuntingComponent::LootVisible(const ABBSBLootPickup* Loot,const FVector& From) const
+bool UBBSBHuntingComponent::LootVisible(const FVector& Location,const FVector& From) const
 {
- FCollisionQueryParams Query(SCENE_QUERY_STAT(BBSBLootVacuumCover),true,Player);Query.AddIgnoredActor(Loot);
+ FCollisionQueryParams Query(SCENE_QUERY_STAT(BBSBLootVacuumCover),true,Player);
  FHitResult Hit;
- return !GetWorld()->LineTraceSingleByObjectType(Hit,From,Loot->GetActorLocation(),BBSBCombatVisuals::GeometryTypes(),Query);
+ return !GetWorld()->LineTraceSingleByObjectType(Hit,From,Location,BBSBCombatVisuals::GeometryTypes(),Query);
 }
 void UBBSBHuntingComponent::UpdateVacuum(float DT)
 {
@@ -167,13 +189,17 @@ void UBBSBHuntingComponent::UpdateVacuum(float DT)
  if(Now<NextVacuumScanAt)return;NextVacuumScanAt=Now+FMath::Max(.04f,VacuumScanSeconds);
  const float Radius=FMath::Clamp(VacuumRadius,50.f,600.f),Reach=FMath::Max(50.f,Player->FieldActions->WeaponReach);
  const FVector Origin=VacuumPoint+VacuumNormal*24.f;
- for(auto It=LootActors.CreateIterator();It;++It)
+ const auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this);
+ if(!FieldLoot)return;
+ TArray<int32,TInlineAllocator<32>> Candidates;
+ for(const auto& Entry:FieldLoot->GetDrops())
  {
-  auto* Loot=It->Get();if(!IsValid(Loot)) { It.RemoveCurrent();continue; }
-  if(!Loot->IsAvailable() || FVector::DistSquared(Loot->GetActorLocation(),VacuumPoint)>FMath::Square(Radius) ||
-    FVector::DistSquared(Loot->GetActorLocation(),Player->GetActorLocation())>FMath::Square(Reach))continue;
-  if(LootVisible(Loot,Origin))Collect(Loot);
+  const auto& Loot=Entry.Value;
+  if(!Loot.IsAvailable() || FVector::DistSquared(Loot.Location,VacuumPoint)>FMath::Square(Radius) ||
+    FVector::DistSquared(Loot.Location,Player->GetActorLocation())>FMath::Square(Reach))continue;
+  if(LootVisible(Loot.Location,Origin))Candidates.Add(Entry.Key);
  }
+ for(const int32 Id:Candidates)Collect(Id);
 }
 FVector UBBSBHuntingComponent::CollectionMouth() const
 {

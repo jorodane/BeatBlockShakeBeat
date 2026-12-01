@@ -175,7 +175,7 @@ bool UBBSBConditionSwitch::HasPressure() const
    if (Part != Character->GetRootComponent() || !Character->GetCharacterMovement()->IsMovingOnGround()) continue;
   }
   else if (!Part->IsSimulatingPhysics()) continue;
-  if (const auto* Carry = Cast<ABBSBCarryObject>(Actor); Carry && (Carry->bCarried || Carry->bBroken)) continue;
+  if (const auto* Carry = FBBSBCarryMotion::Find(Actor); Carry && (Carry->IsCarried() || Carry->IsBroken())) continue;
 
   // Only feet or the underside of a supported body count, including when the plate is rotated.
   const FVector Center = Part->Bounds.Origin;

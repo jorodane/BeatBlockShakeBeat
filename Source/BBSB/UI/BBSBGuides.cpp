@@ -1,7 +1,10 @@
 #include "UI/BBSBGuides.h"
+#include "BBSBPlayerController.h"
+#include "Input/BBSBGamepad.h"
 #include "Interaction/BBSBDraggable.h"
 #include "Interaction/BBSBInteractable.h"
 #include "UI/BBSBPaperTheme.h"
+#include "UI/BBSBInputGlyph.h"
 #include "Save/BBSBSession.h"
 #include "BBSBCharacter.h"
 #include "Field/BBSBFieldActions.h"
@@ -42,10 +45,21 @@
 #include "Engine/Engine.h"
 #include "GameFramework/HUD.h"
 
+namespace
+{
+ const FName BunniarGuideId(TEXT("BunniarAttach"));
+ const FName LegacyMoveGuideId(TEXT("BunniarMove"));
+
+ FName CanonicalGuideId(FName Id)
+ {
+  return Id == LegacyMoveGuideId ? BunniarGuideId : Id;
+ }
+}
+
 UBBSBGuideSubsystem::UBBSBGuideSubsystem()
 {
- for(const TCHAR* Name:{TEXT("BunniarAttach"),TEXT("BunniarMove")})
-  GuideDefinitions.Add(TSoftObjectPtr<UBBSBGuideDefinition>(FSoftObjectPath(FString::Printf(TEXT("/Game/BBSB/Stage01/Guides/DA_Guide_%s.DA_Guide_%s"),Name,Name))));
+ GuideDefinitions.Add(TSoftObjectPtr<UBBSBGuideDefinition>(FSoftObjectPath(
+  TEXT("/Game/BBSB/Stage01/Guides/DA_Guide_BunniarAttach.DA_Guide_BunniarAttach"))));
 }
 UBBSBGuideSubsystem* UBBSBGuideSubsystem::Get(const UObject* Context)
 {
@@ -55,11 +69,24 @@ UWorld* UBBSBGuideSubsystem::GetTickableGameObjectWorld() const { return GetGame
 void UBBSBGuideSubsystem::Deinitialize() { CloseGuide();if(Notebook)Notebook->RemoveFromParent();Notebook=nullptr;Super::Deinitialize(); }
 UBBSBGuideDefinition* UBBSBGuideSubsystem::Definition(FName Id) const
 {
- for(const auto& Soft:GuideDefinitions)if(auto* D=Soft.LoadSynchronous();D && D->GuideId==Id)return D;return nullptr;
+ Id = CanonicalGuideId(Id);
+ for (const auto& Soft : GuideDefinitions)
+  if (auto* Guide = Soft.LoadSynchronous(); Guide && Guide->GuideId == Id) return Guide;
+ return nullptr;
 }
+
+bool UBBSBGuideSubsystem::HasSeenGuide(FName Id) const
+{
+ return SeenGuides.Contains(Id) || (Id == BunniarGuideId && SeenGuides.Contains(LegacyMoveGuideId));
+}
+
 TArray<FName> UBBSBGuideSubsystem::KnownGuides() const
 {
- TArray<FName> Result;for(FName Id:SeenGuides)if(Definition(Id))Result.Add(Id);Result.Sort(FNameLexicalLess());return Result;
+ TArray<FName> Result;
+ for (const FName Id : SeenGuides)
+  if (Definition(Id)) Result.AddUnique(CanonicalGuideId(Id));
+ Result.Sort(FNameLexicalLess());
+ return Result;
 }
 void UBBSBGuideSubsystem::Tick(float DT)
 {
@@ -70,18 +97,34 @@ void UBBSBGuideSubsystem::Tick(float DT)
  bHintsVisible=S && S->bGameStarted && !S->bLoading && !S->bMenuOpen && !bOpeningActive && !bGuideOpen && !W->IsPaused() && P && !P->Combat->bDead && !P->Interaction->bDialogueActive && !P->Hunting->bInventoryOpen && !P->WorldMap->bMapOpen && !P->Respawn->IsSequenceActive();
  if(!bHintsVisible) { DoorAimSeconds=0;return; }
  TickHints(P,DT);
- const auto* B=Cast<ABBSBBunniarCompanion>(P->FieldActions->BunniarEquipment);
- if(B && B->bSurfaceAttached && B->SurfaceArrivalAlpha>=1 && B->SurfaceComponent)
+ if (HasSeenGuide(BunniarGuideId)) { DoorAimSeconds = 0; return; }
+
+ const auto IsCabinDoor = [](AActor* Target)
  {
-  const auto* Door=Cast<ABBSBStage01Device>(BBSBBunniarSurface::Resolve(B->SurfaceComponent->GetOwner()));
-  if(Door && Door->Kind==EBBSBStage01Node::CabinDoor && !SeenGuides.Contains(TEXT("BunniarMove")))
-  { DoorAimSeconds=0;UnlockAndShow(TEXT("BunniarMove"));return; }
+  const auto* Door = Cast<ABBSBStage01Device>(BBSBBunniarSurface::Resolve(Target));
+  return Door && Door->Kind == EBBSBStage01Node::CabinDoor;
+ };
+ const auto* Buddy = Cast<ABBSBBunniarCompanion>(P->FieldActions->BunniarEquipment);
+ if (Buddy && Buddy->bSurfaceAttached && Buddy->SurfaceArrivalAlpha >= 1.f && Buddy->SurfaceComponent &&
+     IsCabinDoor(Buddy->SurfaceComponent->GetOwner()))
+ {
+  // A quick click can reach the door before the hover timer finishes.
+  DoorAimSeconds = 0;
+  UnlockAndShow(BunniarGuideId);
+  return;
  }
- if(P->FieldActions->IsGestureCaptured() || SeenGuides.Contains(TEXT("BunniarAttach"))) { DoorAimSeconds=0;return; }
- FHitResult Hit;const bool HitAim=P->FieldActions->TraceEquipmentAim(Hit);
- const auto* Door=HitAim ? Cast<ABBSBStage01Device>(BBSBBunniarSurface::Resolve(Hit.GetActor())):nullptr;
- if(!Door || Door->Kind!=EBBSBStage01Node::CabinDoor) { DoorAimSeconds=0;return; }
- DoorAimSeconds+=DT;if(DoorAimSeconds>=.25f) { DoorAimSeconds=0;UnlockAndShow(TEXT("BunniarAttach")); }
+ FHitResult Hit;
+ if (P->FieldActions->IsGestureCaptured() || !P->FieldActions->TraceEquipmentAim(Hit) || !IsCabinDoor(Hit.GetActor()))
+ {
+  DoorAimSeconds = 0;
+  return;
+ }
+ DoorAimSeconds += DT;
+ if (DoorAimSeconds >= .25f)
+ {
+  DoorAimSeconds = 0;
+  UnlockAndShow(BunniarGuideId);
+ }
 }
 bool UBBSBGuideSubsystem::CanLearnControls() const
 {
@@ -131,7 +174,7 @@ void UBBSBGuideSubsystem::TickHints(ABBSBCharacter* P,float DT)
    Supported = Drag->GetDragHint(DragHintAxis, DragHintText);
    bDragBothWays = true;
   }
-  else if(const auto* Object=Cast<ABBSBCarryObject>(C->GetOwner());Object && Object->bCarried)
+  else if(const auto* Object=FBBSBCarryMotion::Find(C->GetOwner());Object && Object->IsCarried())
   { Supported=true;bCarryHint=true;bDragBothWays=false;DragHintAxis=FVector2D(1,0);DragHintText=FText::FromString(TEXT("[앞으로 던지기]")); }
  }
  const bool Idle=GetWorld()->GetTimeSeconds()-LastSurfaceMotionAt>=HintIdleSeconds;
@@ -146,8 +189,11 @@ bool UBBSBGuideSubsystem::Open(FName Id,bool Notes)
  if (!Notebook) return false;
  if(const auto* P=Cast<ABBSBCharacter>(PC->GetPawn()))
  { bPausedPrimary=P->FieldActions->IsGestureChannelHeld(0);bPausedShortcut=P->FieldActions->bBunniarShortcutActive; }
- bReleasedPrimary=bReleasedShortcut=false;bHintsVisible=false;
- SelectedGuide=Id;Controller=PC;GuideWorld=GetWorld();bFromMenu=S->bMenuOpen;
+ GuideHeldKeys.Reset();
+ for (const FKey& Key : {EKeys::LeftMouseButton,BBSBGamepad::Primary,EKeys::F,BBSBGamepad::Interact})
+  if (PC->IsInputKeyDown(Key)) GuideHeldKeys.Add(Key);
+ bHintsVisible=false;
+ SelectedGuide=CanonicalGuideId(Id);SelectedPage=0;Controller=PC;GuideWorld=GetWorld();bFromMenu=S->bMenuOpen;
  if(!bFromMenu)
  {
   bPreviousCursor=PC->bShowMouseCursor;PC->SetIgnoreMoveInput(true);PC->SetIgnoreLookInput(true);bOwnMoveIgnore=bOwnLookIgnore=true;
@@ -164,12 +210,34 @@ bool UBBSBGuideSubsystem::Open(FName Id,bool Notes)
 }
 bool UBBSBGuideSubsystem::UnlockAndShow(FName Id)
 {
- if(SeenGuides.Contains(Id) || !Definition(Id))return false;
+ Id=CanonicalGuideId(Id);
+ if(HasSeenGuide(Id) || !Definition(Id))return false;
  if(!Open(Id,false))return false;SeenGuides.Add(Id);
  if(auto* S=UBBSBSessionSubsystem::Get(this))S->RequestAutoSave(TEXT("가이드 기록"));return true;
 }
 void UBBSBGuideSubsystem::OpenNotes() { const auto Known=KnownGuides();Open(Known.IsEmpty() ? NAME_None:Known[0],true); }
-void UBBSBGuideSubsystem::SelectGuide(FName Id) { if(bGuideOpen && Notebook && Notebook->IsNotesMode() && SeenGuides.Contains(Id) && Definition(Id)) { SelectedGuide=Id;Notebook->Refresh(); } }
+void UBBSBGuideSubsystem::SelectGuide(FName Id)
+{
+ Id = CanonicalGuideId(Id);
+ if (!bGuideOpen || !Notebook || !Notebook->IsNotesMode() || Id == SelectedGuide || !HasSeenGuide(Id) || !Definition(Id)) return;
+ SelectedGuide = Id;
+ SelectedPage = 0;
+ Notebook->Refresh();
+ if (auto* PC = Controller.Get()) Notebook->SetUserFocus(PC);
+}
+
+int32 UBBSBGuideSubsystem::PageCount() const
+{
+ const auto* Guide = Definition(SelectedGuide);
+ return Guide ? FMath::Max(1, Guide->Pages.Num()) : 0;
+}
+
+void UBBSBGuideSubsystem::SelectPage(int32 PageIndex)
+{
+ if (!bGuideOpen || !Notebook || PageIndex == SelectedPage || PageIndex < 0 || PageIndex >= PageCount()) return;
+ SelectedPage = PageIndex;
+ Notebook->RefreshPage();
+}
 void UBBSBGuideSubsystem::CloseGuide()
 {
  if(!bGuideOpen)return;if(Notebook)Notebook->ClosePaper();
@@ -187,7 +255,10 @@ void UBBSBGuideSubsystem::CloseGuide()
    if(auto* P=Cast<ABBSBCharacter>(PC->GetPawn()))
    {
     const bool MouseUp=FSlateApplication::IsInitialized() && !FSlateApplication::Get().GetPressedMouseButtons().Contains(EKeys::LeftMouseButton);
-    P->FieldActions->ReconcileGuideRelease(bPausedPrimary && (bReleasedPrimary || MouseUp),bPausedShortcut && bReleasedShortcut);
+    if (MouseUp) GuideHeldKeys.Remove(EKeys::LeftMouseButton);
+    P->FieldActions->ReconcileGuideRelease(
+     bPausedPrimary && !GuideHeldKeys.Contains(EKeys::LeftMouseButton) && !GuideHeldKeys.Contains(BBSBGamepad::Primary),
+     bPausedShortcut && !GuideHeldKeys.Contains(EKeys::F) && !GuideHeldKeys.Contains(BBSBGamepad::Interact));
    }
   }
  }
@@ -196,11 +267,11 @@ void UBBSBGuideSubsystem::CloseGuide()
 }
 void UBBSBGuideSubsystem::ResetForNewGame()
 {
- CloseGuide();SeenGuides.Reset();SelectedGuide=NAME_None;DoorAimSeconds=GameplayHintSeconds=0;
+ CloseGuide();SeenGuides.Reset();SelectedGuide=NAME_None;SelectedPage=0;DoorAimSeconds=GameplayHintSeconds=0;
  bLearnedMove=bLearnedLook=false;MoveHintAlpha=LookHintAlpha=DragHintAlpha=0;HintSurface.Reset();LastSurfaceMotionAt=-100;
 }
 void UBBSBGuideSubsystem::GuideInputReleased(FKey Key)
-{ if(Key==EKeys::LeftMouseButton)bReleasedPrimary=true;if(Key==EKeys::F)bReleasedShortcut=true; }
+{ GuideHeldKeys.Remove(Key); }
 
 namespace
 {
@@ -214,19 +285,51 @@ namespace
   return Label;
  }
 
- UButton* GuideButton(UWidgetTree* Tree, const FText& Text, bool bPrimary, FName Name = NAME_None)
+ FButtonStyle GuideButtonStyle(bool bPrimary)
  {
-  auto* Button = Tree->ConstructWidget<UButton>(UButton::StaticClass(), Name);
   FButtonStyle Style;
   Style.SetNormal(FSlateColorBrush(bPrimary ? BBSBPaper::Ink() : BBSBPaper::Cell()));
   Style.SetHovered(FSlateColorBrush(bPrimary ? BBSBPaper::Rose() : BBSBPaper::Hover()));
   Style.SetPressed(FSlateColorBrush(FLinearColor(.73f, .58f, .60f)));
-  Button->SetStyle(Style);
-  auto* Label = GuideLabel(Tree, Text, 18, bPrimary ? BBSBPaper::Paper() : BBSBPaper::Ink());
-  if (bPrimary) Label->SetJustification(ETextJustify::Center);
-  auto* Slot = CastChecked<UButtonSlot>(Button->AddChild(Label));
+  return Style;
+ }
+
+ UButton* GuideButton(UWidgetTree* Tree, UWidget* Content, bool bPrimary, FName Name)
+ {
+  auto* Button = Tree->ConstructWidget<UButton>(UButton::StaticClass(), Name);
+  Button->SetStyle(GuideButtonStyle(bPrimary));
+  auto* Slot = CastChecked<UButtonSlot>(Button->AddChild(Content));
   Slot->SetPadding(FMargin(16, 11));
   Slot->SetHorizontalAlignment(HAlign_Fill);
+  return Button;
+ }
+
+ UButton* AddGuidePageButton(UWidgetTree* Tree, UHorizontalBox* Container, UHorizontalBox* Keys,
+                            UTextBlock* Caption, bool bPrimary, FName Name)
+ {
+  constexpr float KeyOverlap = 15.f;
+  auto* Frame = Tree->ConstructWidget<USizeBox>();
+  Frame->SetWidthOverride(154);
+  Frame->SetHeightOverride(64);
+  Container->AddChildToHorizontalBox(Frame);
+  auto* Layers = Tree->ConstructWidget<UOverlay>();
+  Frame->AddChild(Layers);
+
+  Caption->SetAutoWrapText(false);
+  Caption->SetJustification(ETextJustify::Center);
+  auto* Button = GuideButton(Tree, Caption, bPrimary, Name);
+  auto* ContentSlot = CastChecked<UButtonSlot>(Button->GetContentSlot());
+  ContentSlot->SetPadding(FMargin(8, 12, 8, 3));
+  ContentSlot->SetVerticalAlignment(VAlign_Center);
+  auto* ButtonSlot = Layers->AddChildToOverlay(Button);
+  ButtonSlot->SetPadding(FMargin(0, KeyOverlap, 0, 0));
+  ButtonSlot->SetHorizontalAlignment(HAlign_Fill);
+  ButtonSlot->SetVerticalAlignment(VAlign_Fill);
+
+  Keys->SetVisibility(ESlateVisibility::HitTestInvisible);
+  auto* KeySlot = Layers->AddChildToOverlay(Keys);
+  KeySlot->SetHorizontalAlignment(HAlign_Center);
+  KeySlot->SetVerticalAlignment(VAlign_Top);
   return Button;
  }
 }
@@ -294,29 +397,67 @@ TSharedRef<SWidget> UBBSBGuideNotebook::RebuildWidget()
 
   auto* Detail = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("GuideDetail"));
   Body->AddChildToHorizontalBox(Detail)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-  Title = GuideLabel(WidgetTree, FText(), 27, BBSBPaper::Ink(), TEXT("GuideTitle"));
-  Detail->AddChildToVerticalBox(Title)->SetPadding(FMargin(0, 0, 0, 10));
+
+  auto* Spread = WidgetTree->ConstructWidget<UHorizontalBox>();
+  Detail->AddChildToVerticalBox(Spread)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 
   ArtFrame = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("GuideArtFrame"));
-  Detail->AddChildToVerticalBox(ArtFrame)->SetPadding(FMargin(0, 0, 0, 12));
+  auto* ArtSlot = Spread->AddChildToHorizontalBox(ArtFrame);
+  FSlateChildSize ArtWidth(ESlateSizeRule::Fill);
+  ArtWidth.Value = 1.15f;
+  ArtSlot->SetSize(ArtWidth);
+  ArtSlot->SetPadding(FMargin(0, 0, 26, 0));
+  auto* ArtMat = WidgetTree->ConstructWidget<UBorder>();
+  ArtMat->SetBrushColor(BBSBPaper::Cell());
+  ArtMat->SetPadding(FMargin(10));
+  ArtFrame->AddChild(ArtMat);
   auto* ArtFit = WidgetTree->ConstructWidget<UScaleBox>();
   ArtFit->SetStretch(EStretch::ScaleToFit);
-  ArtFrame->AddChild(ArtFit);
+  ArtMat->AddChild(ArtFit);
   Artwork = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("GuideArtwork"));
   Artwork->SetVisibility(ESlateVisibility::HitTestInvisible);
   ArtFit->AddChild(Artwork);
 
-  DetailScroll = WidgetTree->ConstructWidget<UScrollBox>();
-  Detail->AddChildToVerticalBox(DetailScroll)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+  DetailScroll = WidgetTree->ConstructWidget<UScrollBox>(UScrollBox::StaticClass(), TEXT("GuideDetailScroll"));
+  Spread->AddChildToHorizontalBox(DetailScroll)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
   auto* Copy = WidgetTree->ConstructWidget<UVerticalBox>();
   DetailScroll->AddChild(Copy);
-  Description = GuideLabel(WidgetTree, FText(), 17, BBSBPaper::Ink(), TEXT("GuideDescription"));
-  Copy->AddChildToVerticalBox(Description)->SetPadding(FMargin(0, 0, 9, 10));
+  Title = GuideLabel(WidgetTree, FText(), 30, BBSBPaper::Ink(), TEXT("GuideTitle"));
+  Title->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 30));
+  Copy->AddChildToVerticalBox(Title)->SetPadding(FMargin(0, 0, 8, 8));
+  PageTitle = GuideLabel(WidgetTree, FText(), 22, BBSBPaper::Rose(), TEXT("GuidePageTitle"));
+  Copy->AddChildToVerticalBox(PageTitle)->SetPadding(FMargin(0, 0, 8, 16));
+  Description = GuideLabel(WidgetTree, FText(), 21, BBSBPaper::Ink(), TEXT("GuideDescription"));
+  Description->SetLineHeightPercentage(1.16f);
+  Copy->AddChildToVerticalBox(Description)->SetPadding(FMargin(0, 0, 8, 20));
   Steps = WidgetTree->ConstructWidget<UVerticalBox>();
   Copy->AddChildToVerticalBox(Steps);
 
-  auto* Close = GuideButton(WidgetTree, NSLOCTEXT("BBSBGuide", "CloseGuide", "닫기"), true, TEXT("GuideCloseButton"));
-  Detail->AddChildToVerticalBox(Close)->SetPadding(FMargin(0, 13, 0, 0));
+  auto* Footer = WidgetTree->ConstructWidget<UHorizontalBox>();
+  Detail->AddChildToVerticalBox(Footer)->SetPadding(FMargin(0, 13, 0, 0));
+  PageControls = WidgetTree->ConstructWidget<UHorizontalBox>();
+  Footer->AddChildToHorizontalBox(PageControls)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+
+  auto* PreviousRow = WidgetTree->ConstructWidget<UHorizontalBox>();
+  PreviousKey = BBSBInputGlyph::Add(WidgetTree, PreviousRow, TEXT("GuidePreviousKey"), EKeys::A, EKeys::Gamepad_DPad_Left);
+  auto* PreviousLabel = GuideLabel(WidgetTree, NSLOCTEXT("BBSBGuide", "PreviousPageAction", "이전"), 18, BBSBPaper::Ink());
+  PreviousButton = AddGuidePageButton(WidgetTree, PageControls, PreviousRow, PreviousLabel, false, TEXT("GuidePreviousButton"));
+  PreviousButton->OnClicked.AddDynamic(this, &UBBSBGuideNotebook::PreviousPage);
+  PageNumber = GuideLabel(WidgetTree, FText(), 16, BBSBPaper::Muted(), TEXT("GuidePageNumber"));
+  auto* PageSlot = PageControls->AddChildToHorizontalBox(PageNumber);
+  PageSlot->SetPadding(FMargin(16, 15, 16, 0));
+  PageSlot->SetVerticalAlignment(VAlign_Center);
+  auto* NextRow = WidgetTree->ConstructWidget<UHorizontalBox>();
+  NextDirectionKey = BBSBInputGlyph::Add(WidgetTree, NextRow, TEXT("GuideNextDirectionKey"), EKeys::D, EKeys::Gamepad_DPad_Right);
+  AdvanceKey = BBSBInputGlyph::Add(WidgetTree, NextRow, TEXT("GuideAdvanceKey"), EKeys::SpaceBar, BBSBGamepad::Confirm());
+  NextLabel = GuideLabel(WidgetTree, FText(), 18, BBSBPaper::Paper());
+  NextButton = AddGuidePageButton(WidgetTree, PageControls, NextRow, NextLabel, true, TEXT("GuideNextButton"));
+  NextButton->OnClicked.AddDynamic(this, &UBBSBGuideNotebook::NextPage);
+
+  auto* CloseRow = WidgetTree->ConstructWidget<UHorizontalBox>();
+  CloseKey = BBSBInputGlyph::Add(WidgetTree, CloseRow, TEXT("GuideCloseKey"), EKeys::Escape, BBSBGamepad::Cancel());
+  auto* CloseLabel = GuideLabel(WidgetTree, NSLOCTEXT("BBSBGuide", "CloseGuide", "닫기"), 18, BBSBPaper::Ink());
+  auto* Close = AddGuidePageButton(WidgetTree, Footer, CloseRow, CloseLabel, false, TEXT("GuideCloseButton"));
   Close->OnClicked.AddDynamic(this, &UBBSBGuideNotebook::Dismiss);
  }
  return Super::RebuildWidget();
@@ -325,19 +466,25 @@ TSharedRef<SWidget> UBBSBGuideNotebook::RebuildWidget()
 void UBBSBGuideNotebook::Refresh()
 {
  if (!List || !Guides) return;
- PanelSize->SetWidthOverride(bNotesMode ? 1050.f : 710.f);
- PanelSize->SetHeightOverride(bNotesMode ? 712.f : 694.f);
+ PanelSize->SetWidthOverride(bNotesMode ? 1566.f : 1320.f);
+ PanelSize->SetHeightOverride(bNotesMode ? 752.f : 704.f);
  JournalHeader->SetVisibility(bNotesMode ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
  JournalNavigation->SetVisibility(bNotesMode ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
- List->ClearChildren();
- Clicks.Reset();
- if (bNotesMode)
+ const TArray<FName> Known = bNotesMode ? Guides->KnownGuides() : TArray<FName>();
+ bool bRebuildList = Known.Num() != Clicks.Num();
+ for (int32 Index = 0; !bRebuildList && Index < Known.Num(); ++Index)
+  bRebuildList = Clicks[Index]->Id != Known[Index];
+
+ if (bRebuildList)
  {
-  for (FName Id : Guides->KnownGuides())
+  List->ClearChildren();
+  Clicks.Reset();
+  for (FName Id : Known)
   {
    const auto* Guide = Guides->Definition(Id);
    if (!Guide) continue;
-   auto* Button = GuideButton(WidgetTree, Guide->Title, Id == Guides->SelectedGuide);
+   auto* Caption = GuideLabel(WidgetTree, Guide->Title, 18, BBSBPaper::Ink());
+   auto* Button = GuideButton(WidgetTree, Caption, false, NAME_None);
    List->AddChildToVerticalBox(Button)->SetPadding(FMargin(0, 0, 0, 8));
    auto* Click = NewObject<UBBSBGuideClick>(this);
    Click->Owner = Guides;
@@ -347,21 +494,72 @@ void UBBSBGuideNotebook::Refresh()
   }
  }
 
+ UButton* SelectedButton = nullptr;
+ for (int32 Index = 0; Index < Clicks.Num(); ++Index)
+ {
+  auto* Button = CastChecked<UButton>(List->GetChildAt(Index));
+  const bool bSelected = Clicks[Index]->Id == Guides->SelectedGuide;
+  Button->SetStyle(GuideButtonStyle(bSelected));
+  CastChecked<UTextBlock>(Button->GetChildAt(0))->SetColorAndOpacity(bSelected ? BBSBPaper::Paper() : BBSBPaper::Ink());
+  if (bSelected) SelectedButton = Button;
+ }
+
+ if (SelectedButton)
+  if (auto* Scroll = Cast<UScrollBox>(List->GetParent()))
+   Scroll->ScrollWidgetIntoView(SelectedButton, false, EDescendantScrollDestination::IntoView, 7.f);
+
+ RefreshPage();
+}
+
+void UBBSBGuideNotebook::RefreshPage()
+{
+ if (!PageControls || !Guides) return;
+ AdvanceKey->SetKeys(EKeys::SpaceBar, BBSBGamepad::Confirm());
+ CloseKey->SetKeys(EKeys::Escape, BBSBGamepad::Cancel());
  const auto* Guide = Guides->Definition(Guides->SelectedGuide);
+ const int32 Index = Guides->SelectedPage;
+ const auto* Page = Guide && Guide->Pages.IsValidIndex(Index) ? &Guide->Pages[Index] : nullptr;
+ const int32 Count = Guides->PageCount();
+ const bool bLast = Index + 1 >= Count;
+ auto* Image = Page ? Page->Illustration.Get() : Guide ? Guide->Illustration.Get() : nullptr;
+
  Title->SetText(Guide ? Guide->Title : NSLOCTEXT("BBSBGuide", "EmptyGuide", "아직 본 가이드가 없어요"));
- Description->SetText(Guide ? Guide->Description : NSLOCTEXT("BBSBGuide", "EmptyGuideDescription", "여행 중에 본 사용법을 여기에 기록해요."));
- ArtFrame->SetHeightOverride(bNotesMode ? 270.f : 290.f);
- ArtFrame->SetVisibility(Guide && Guide->Illustration ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
- Artwork->SetBrushFromTexture(Guide ? Guide->Illustration.Get() : nullptr, true);
+ PageTitle->SetText(Page ? Page->Title : FText());
+ PageTitle->SetVisibility(Page && !Page->Title.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+ Description->SetText(Page ? Page->Description : Guide ? Guide->Description :
+  NSLOCTEXT("BBSBGuide", "EmptyGuideDescription", "여행 중에 본 사용법을 여기에 기록해요."));
+ ArtFrame->SetVisibility(Image ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+ Artwork->SetBrushFromTexture(Image, true);
+ PageControls->SetVisibility(Count > 1 ? ESlateVisibility::Visible : ESlateVisibility::Hidden);
+ PreviousButton->SetIsEnabled(Index > 0);
+ PreviousKey->SetIsEnabled(Index > 0);
+ const bool bCanAdvance = !bLast || !bNotesMode;
+ NextButton->SetIsEnabled(bCanAdvance);
+ NextDirectionKey->SetIsEnabled(bCanAdvance);
+ AdvanceKey->SetIsEnabled(bCanAdvance);
+ const bool bFinish = bLast && !bNotesMode;
+ NextLabel->SetText(bFinish ? NSLOCTEXT("BBSBGuide", "FinishPagesAction", "완료") : NSLOCTEXT("BBSBGuide", "NextPageAction", "다음"));
+ NextDirectionKey->SetVisibility(bFinish ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+ PageNumber->SetText(FText::Format(NSLOCTEXT("BBSBGuide", "PageNumber", "{0} / {1}"), Index + 1, Count));
  Steps->ClearChildren();
  if (Guide)
  {
-  for (const auto& Step : Guide->Steps)
+  for (const auto& Step : (Page ? Page->Steps : Guide->Steps))
   {
    auto* Words = WidgetTree->ConstructWidget<UVerticalBox>();
-   Steps->AddChildToVerticalBox(Words)->SetPadding(FMargin(0, 0, 9, 7));
-   Words->AddChildToVerticalBox(GuideLabel(WidgetTree, Step.Name, 17, BBSBPaper::Ink()));
-   Words->AddChildToVerticalBox(GuideLabel(WidgetTree, Step.Description, 15, BBSBPaper::Muted()));
+   Steps->AddChildToVerticalBox(Words)->SetPadding(FMargin(0, 0, 8, 14));
+   auto* Heading = GuideLabel(WidgetTree, Step.Name, 19, BBSBPaper::Ink());
+   Heading->SetFont(FCoreStyle::GetDefaultFontStyle(TEXT("Bold"), 19));
+   auto* HeadingRow = WidgetTree->ConstructWidget<UHorizontalBox>();
+   Words->AddChildToVerticalBox(HeadingRow)->SetPadding(FMargin(0, 0, 0, 3));
+   if (Step.KeyboardKey.IsValid() || Step.GamepadKey.IsValid())
+    BBSBInputGlyph::Add(WidgetTree, HeadingRow, NAME_None, Step.KeyboardKey, Step.GamepadKey);
+   auto* HeadingSlot = HeadingRow->AddChildToHorizontalBox(Heading);
+   HeadingSlot->SetVerticalAlignment(VAlign_Center);
+   HeadingSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+   auto* Instruction = GuideLabel(WidgetTree, Step.Description, 18, BBSBPaper::Muted());
+   Instruction->SetLineHeightPercentage(1.14f);
+   Words->AddChildToVerticalBox(Instruction);
   }
  }
  DetailScroll->ScrollToStart();
@@ -372,6 +570,18 @@ void UBBSBGuideClick::Click()
  if (Owner) Owner->SelectGuide(Id);
 }
 
+void UBBSBGuideNotebook::PreviousPage()
+{
+ if (Guides) Guides->SelectPage(Guides->SelectedPage - 1);
+}
+
+void UBBSBGuideNotebook::NextPage()
+{
+ if (!Guides || !Guides->bGuideOpen) return;
+ if (Guides->SelectedPage + 1 < Guides->PageCount()) Guides->SelectPage(Guides->SelectedPage + 1);
+ else if (!bNotesMode) Dismiss();
+}
+
 void UBBSBGuideNotebook::Dismiss()
 {
  if (Guides) Guides->CloseGuide();
@@ -380,12 +590,50 @@ void UBBSBGuideNotebook::Dismiss()
 FReply UBBSBGuideNotebook::NativeOnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& Event)
 {
  const FKey Key = Event.GetKey();
- if (Key == EKeys::Escape || Key == EKeys::Enter || Key == EKeys::Gamepad_FaceButton_Right)
+ if (!Event.IsRepeat()) UpdateGlyphDevice(Key);
+ const bool bPrevious = Key == EKeys::A || Key == EKeys::Left || Key == EKeys::Gamepad_DPad_Left;
+ if (bPrevious || Key == EKeys::D || Key == EKeys::Right || Key == EKeys::Gamepad_DPad_Right)
+ {
+  if (Guides && !Event.IsRepeat()) Guides->SelectPage(Guides->SelectedPage + (bPrevious ? -1 : 1));
+  return FReply::Handled();
+ }
+ const bool bUp = Key == EKeys::W || Key == EKeys::Up || Key == EKeys::Gamepad_DPad_Up;
+ const bool bDown = Key == EKeys::S || Key == EKeys::Down || Key == EKeys::Gamepad_DPad_Down;
+ if (bNotesMode && (bUp || bDown))
+ {
+  if (Guides && !Event.IsRepeat())
+  {
+   const auto Known = Guides->KnownGuides();
+   if (!Known.IsEmpty())
+   {
+    const int32 Current = Known.IndexOfByKey(Guides->SelectedGuide);
+    const int32 Next = FMath::Clamp(Current + (bUp ? -1 : 1), 0, Known.Num() - 1);
+    Guides->SelectGuide(Known[Next]);
+   }
+  }
+  return FReply::Handled();
+ }
+ if (Key == EKeys::SpaceBar || Key == BBSBGamepad::Confirm())
+ {
+  if (!Event.IsRepeat()) NextPage();
+  return FReply::Handled();
+ }
+ if (Key == EKeys::Escape || Key == EKeys::Enter || Key == BBSBGamepad::Cancel())
  {
   if (!Event.IsRepeat()) Dismiss();
   return FReply::Handled();
  }
  return Super::NativeOnPreviewKeyDown(Geometry, Event);
+}
+
+void UBBSBGuideNotebook::UpdateGlyphDevice(FKey Key)
+{
+ if (auto* PC = Cast<ABBSBPlayerController>(GetOwningPlayer())) PC->NoteInputDevice(Key);
+ if (WidgetTree)
+  WidgetTree->ForEachWidget([&](UWidget* Widget)
+  {
+   if (auto* Glyph = Cast<UBBSBInputGlyph>(Widget)) Glyph->NoteInput(Key);
+  });
 }
 
 FReply UBBSBGuideNotebook::NativeOnKeyUp(const FGeometry& Geometry, const FKeyEvent& Event)
@@ -397,6 +645,7 @@ FReply UBBSBGuideNotebook::NativeOnKeyUp(const FGeometry& Geometry, const FKeyEv
 FReply UBBSBGuideNotebook::NativeOnMouseButtonUp(const FGeometry& Geometry, const FPointerEvent& Event)
 {
  if (Guides) Guides->GuideInputReleased(Event.GetEffectingButton());
+ UpdateGlyphDevice(Event.GetEffectingButton());
  return Super::NativeOnMouseButtonUp(Geometry, Event);
 }
 
@@ -416,37 +665,37 @@ void UBBSBGuideSubsystem::DrawHints(AHUD* HUD, UCanvas* Canvas) const
   HUD->DrawTexture(Texture, TopLeft.X, TopLeft.Y, Pixels.X, Pixels.Y, 0, 0, 1, 1,
                    FLinearColor::White.CopyWithNewOpacity(Alpha), BLEND_Translucent, 1.f, false, Angle, FVector2D(.5));
  };
- auto Text = [&](const FString& Value, FVector2D Position, float Alpha, float Size, bool bKey = false)
+ auto Text = [&](const FString& Value, FVector2D Position, float Alpha, float Size)
  {
-  const FLinearColor Foreground = bKey ? BBSBPaper::Ink() : BBSBPaper::Paper();
-  FCanvasTextItem Item(Position, FText::FromString(Value), GEngine->GetMediumFont(), Foreground.CopyWithNewOpacity(Alpha));
+  FCanvasTextItem Item(Position, FText::FromString(Value), GEngine->GetMediumFont(), BBSBPaper::Paper().CopyWithNewOpacity(Alpha));
   Item.Scale = FVector2D(Scale * Size);
-  Item.bOutlined = !bKey;
+  Item.bOutlined = true;
   Item.OutlineColor = BBSBPaper::Ink().CopyWithNewOpacity(Alpha);
   Canvas->DrawItem(Item);
  };
 
  const float Time = GetWorld()->GetTimeSeconds();
+ const bool bPad = BBSBGamepad::IsActive(HUD->GetOwningPlayerController());
  if (MoveHintAlpha > .01f)
  {
   const FVector2D Position(Width * .5f - 242 * Scale, Height - 245 * Scale);
   const FVector2D Keys[] = {FVector2D(59, 17), FVector2D(31, 45), FVector2D(59, 45), FVector2D(87, 45)};
-  const TCHAR* Names[] = {TEXT("W"), TEXT("A"), TEXT("S"), TEXT("D")};
-  for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
-  {
-   const FVector2D Centre = Position + Keys[Index] * Scale;
-   Icon(TEXT("Keycap"), Centre, 25, MoveHintAlpha);
-   float TextWidth, TextHeight;
-   HUD->GetTextSize(Names[Index], TextWidth, TextHeight, GEngine->GetMediumFont(), Scale * .7f);
-   Text(Names[Index], Centre - FVector2D(TextWidth, TextHeight) * .5f, MoveHintAlpha, .7f);
-  }
+  const FKey Names[] = {EKeys::W, EKeys::A, EKeys::S, EKeys::D};
+  if (bPad)
+   BBSBInputGlyph::DrawKey(HUD, Position + FVector2D(75,32)*Scale, EKeys::Gamepad_LeftX, 32*Scale, .8f*Scale, MoveHintAlpha);
+  else
+   for (int32 Index = 0; Index < UE_ARRAY_COUNT(Keys); ++Index)
+    BBSBInputGlyph::DrawKey(HUD, Position + Keys[Index] * Scale, Names[Index], 25 * Scale, .7f * Scale, MoveHintAlpha);
   Text(TEXT("이동하기"), Position + FVector2D(113, 26) * Scale, MoveHintAlpha, .85f);
  }
  if (LookHintAlpha > .01f)
  {
   const FVector2D Position(Width * .5f + 10 * Scale, Height - 245 * Scale);
-  Icon(TEXT("MouseLook"), Position + FVector2D(43 + FMath::Sin(Time * 3) * 8, 36) * Scale, 42, LookHintAlpha);
-  Text(TEXT("마우스로 둘러보기"), Position + FVector2D(88, 27) * Scale, LookHintAlpha, .77f);
+  const FVector2D KeyAt=Position+FVector2D(43+FMath::Sin(Time*3)*8,36)*Scale;
+  if (bPad) BBSBInputGlyph::DrawKey(HUD,KeyAt,EKeys::Gamepad_RightX,32*Scale,.8f*Scale,LookHintAlpha);
+  else Icon(TEXT("MouseLook"),KeyAt,42,LookHintAlpha);
+  Text(bPad ? TEXT("오른쪽 스틱으로 둘러보기") : TEXT("마우스로 둘러보기"),
+       Position + FVector2D(88, 27) * Scale, LookHintAlpha, .77f);
  }
  if (DragHintAlpha > .01f && HintSurface.IsValid())
  {
@@ -464,7 +713,9 @@ void UBBSBGuideSubsystem::DrawHints(AHUD* HUD, UCanvas* Canvas) const
    if (bDragBothWays) Icon(TEXT("Arrow"), Centre - Axis * (48 * Scale), 37, DragHintAlpha, Angle + 180.f);
   }
   const FVector2D MouseNudge = bCarryHint ? FVector2D::ZeroVector : Axis * (FMath::Sin(Time * 3.4f) * 9 * Scale);
-  Icon(bCarryHint ? TEXT("MouseRight") : TEXT("MouseLeft"), Centre + MouseNudge, 43, DragHintAlpha);
+  if (bPad)
+   BBSBInputGlyph::DrawKey(HUD,Centre+MouseNudge,bCarryHint ? BBSBGamepad::Secondary : EKeys::Gamepad_RightX,29*Scale,.8f*Scale,DragHintAlpha);
+  else Icon(bCarryHint ? TEXT("MouseRight") : TEXT("MouseLeft"), Centre + MouseNudge, 43, DragHintAlpha);
   const FString Caption = DragHintText.ToString();
   float TextWidth, TextHeight;
   HUD->GetTextSize(Caption, TextWidth, TextHeight, GEngine->GetMediumFont(), Scale * .9f);

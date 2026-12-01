@@ -56,7 +56,7 @@ public:
  UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="Rewards|Presentation") int64 RecentNotesGain=0;
  UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="Rewards|Presentation") double LastNotesGainAt=-100;
  UFUNCTION(BlueprintPure,Category="Rewards|Presentation") int32 ItemPickupNoticeCount() const { return Notices.Num(); }
- UFUNCTION(BlueprintCallable,Category="Rewards") int32 CollectLoot(ABBSBLootPickup* Loot) { return Collect(Loot); }
+ UFUNCTION(BlueprintCallable,Category="Rewards") int32 CollectLoot(ABBSBLootPickup* Loot);
  UFUNCTION(BlueprintCallable,Category="Weapons|Growth") int64 AddWeaponEcstatic(FGuid WeaponId,int64 Amount);
  UFUNCTION(BlueprintPure,Category="Weapons|Growth") bool IsEcstasyWeapon(FGuid WeaponId) const;
  UFUNCTION(BlueprintPure,Category="Weapons|Growth") int64 WeaponExperienceToNextLevel(FGuid WeaponId) const;
@@ -94,6 +94,7 @@ public:
  UFUNCTION(BlueprintCallable,Category="Growth") void NotifyGrowthChanged() { ProgressChanged(); }
  FBBSBInventoryEntry* MutableOwnedEntry(FGuid Id);
  UFUNCTION(BlueprintCallable,Category="Inventory") int32 AddItem(UBBSBItemDefinition* Item,int32 Quantity);
+ void NotifyBagFull();
  UFUNCTION(BlueprintPure,Category="Inventory") int32 ItemCount(UBBSBItemDefinition* Item) const;
  UFUNCTION(BlueprintPure,Category="Inventory") bool CanPlace(UBBSBItemDefinition* Item,int32 X,int32 Y,bool Rotated,FGuid Ignore) const;
  UFUNCTION(BlueprintCallable,Category="Inventory") bool MoveItem(FGuid InstanceId,int32 X,int32 Y,bool Rotated);
@@ -127,14 +128,13 @@ public:
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Collection") TSoftObjectPtr<UMaterialInterface> VacuumMaterial;
  UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="Collection") TArray<TObjectPtr<USplineMeshComponent>> VacuumRibbons;
  bool TryBeginCollection(bool bFromAimFollow=false);
- bool TryBeginQuickCollection(ABBSBLootPickup* Loot);
+ bool TryBeginQuickCollection(int32 LootId);
+ bool CanAimAtLoot(int32 LootId) const;
  bool HasQuickCollectionInput() const { return bQuickCollection || bQuickSuctionPending; }
  UFUNCTION(BlueprintPure,Category="Collection") bool IsQuickSuctionPending() const { return bQuickSuctionPending; }
  UFUNCTION(BlueprintPure,Category="Collection") bool IsBunniarBusyForCollection() const;
  UFUNCTION(BlueprintCallable,Category="Collection") void StopCollection();
- void RegisterLoot(ABBSBLootPickup* Loot);
- void UnregisterLoot(ABBSBLootPickup* Loot);
- void IgnoreLoot(FCollisionQueryParams& Query) const;
+
  FVector CollectionMouth() const;
  bool TickBuddyPresentation(float DT);
  void DrawFeedback(AHUD* HUD,UCanvas* Canvas) const;
@@ -151,7 +151,6 @@ private:
  void TickEquipmentLoadout();
  bool FitsEquipment(UBBSBItemDefinition* Item,int32 Slot) const;
  UPROPERTY(Transient) TArray<FBBSBPickupNotice> Notices;
- TSet<TWeakObjectPtr<ABBSBLootPickup>> LootActors;
  double CollectionStartedAt=-100,NextVacuumScanAt=0,SaveAt=-100,LastFullNoticeAt=-100;
  double LastExperienceAt=-100,LastLevelUpAt=-100;
  int32 LastExperienceGain=0;
@@ -161,14 +160,15 @@ private:
  bool bBuddyLootReturning=false;
  bool bQuickInputHeld=false,bQuickSuctionPending=false;
  double QuickInputStartedAt=-100;
- bool BeginQuickCollection(ABBSBLootPickup* Loot,bool FromHold=false);
+ bool BeginQuickCollection(int32 LootId,bool FromHold=false);
  void TickQuickCollectionIntent();
- TWeakObjectPtr<ABBSBLootPickup> QuickPendingLoot;
+ int32 QuickPendingLoot=INDEX_NONE;
  FTransform QuickTravelFrom;
  float QuickTravelSeconds=.24f;
- bool TraceCollectionHit(FHitResult& Hit) const;
+ int32 TraceCollectionHit(FVector& Point) const;
  void TickQuickCollection(float DT);
  bool bHuntingInitialized=false;
+ TOptional<bool> SavedBunniarSelection;
  TWeakObjectPtr<APlayerController> MenuController;
  FTransform BuddyLootReturnFrom;
  double BuddyLootReturnAt=-100;
@@ -177,7 +177,7 @@ private:
  bool FindSpace(UBBSBItemDefinition* Item,int32& X,int32& Y,bool& Rotated) const;
  void ProgressChanged();
  void ShowPickup(UBBSBItemDefinition* Item,int32 Quantity);
- int32 Collect(ABBSBLootPickup* Loot);
+ int32 Collect(int32 LootId);
  const class UBBSBGrowthSettings* RewardSettings() const;
  UBBSBItemDefinition* ResourceDefinition(EBBSBRewardResource Resource) const;
  void SpawnBasicRewards(ABBSBInkEnemy* Enemy,int32& Index);
@@ -187,7 +187,7 @@ private:
  FGuid LastExperienceWeapon;
  TMap<FGuid,FBBSBResourceGain> ExperienceGains;
  bool ResolveVacuumAim(FVector& Point,FVector& Normal) const;
- bool LootVisible(const ABBSBLootPickup* Loot,const FVector& From) const;
+ bool LootVisible(const FVector& Location,const FVector& From) const;
  void UpdateVacuum(float DT);
  void UpdateVacuumVisual();
  void SetVacuumVisible(bool Visible);

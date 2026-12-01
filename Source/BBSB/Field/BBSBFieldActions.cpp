@@ -1,4 +1,5 @@
 #include "BBSBFieldActions.h"
+#include "Input/BBSBGamepad.h"
 #include "World/BBSBPlacement.h"
 #include "Interaction/BBSBClimbable.h"
 #include "HAL/PlatformTime.h"
@@ -207,21 +208,37 @@ void UBBSBFieldActionComponent::BindControls()
 	if (!Character || !Character->IsLocallyControlled()) return;
 	UInputComponent* Input = Character->FindComponentByClass<UInputComponent>();
 	if (!Input || BoundInput == Input) return;
-	Input->BindKey(EKeys::LeftMouseButton, IE_Pressed, this, &UBBSBFieldActionComponent::PrimaryDown);
-	Input->BindKey(EKeys::LeftMouseButton, IE_Released, this, &UBBSBFieldActionComponent::PrimaryUp);
-	Input->BindKey(EKeys::LeftMouseButton, IE_DoubleClick, this, &UBBSBFieldActionComponent::PrimaryDown);
-	Input->BindKey(EKeys::RightMouseButton, IE_Pressed, this, &UBBSBFieldActionComponent::SecondaryDown);
-	Input->BindKey(EKeys::RightMouseButton, IE_Released, this, &UBBSBFieldActionComponent::SecondaryUp);
-	Input->BindKey(EKeys::RightMouseButton, IE_DoubleClick, this, &UBBSBFieldActionComponent::SecondaryDown);
-	Input->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &UBBSBFieldActionComponent::EquipmentScrollUp).bConsumeInput=false;
-	Input->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &UBBSBFieldActionComponent::EquipmentScrollDown).bConsumeInput=false;
-	Input->BindKey(EKeys::E, IE_Pressed, this, &UBBSBFieldActionComponent::EquipmentTabDown);
- Input->BindKey(EKeys::Q,IE_Pressed,this,&UBBSBFieldActionComponent::UltimateDown);
- Input->BindKey(EKeys::Tab, IE_Pressed, this, &UBBSBFieldActionComponent::ToggleInventory);
- Input->BindKey(EKeys::M,IE_Pressed,this,&UBBSBFieldActionComponent::ToggleWorldMap);
- Input->BindKey(EKeys::F,IE_Pressed,this,&UBBSBFieldActionComponent::QuickBunniarDown);
- Input->BindKey(EKeys::F,IE_Released,this,&UBBSBFieldActionComponent::QuickBunniarUp);
-	Input->BindKey(EKeys::E, IE_Released, this, &UBBSBFieldActionComponent::EquipmentTabUp);
+ const auto BindHeld = [&](const FKey& Keyboard, const FKey& Pad, auto Press, auto Release)
+ {
+  for (const FKey& Key : {Keyboard, Pad})
+  {
+   const FKey Other = Key == Keyboard ? Pad : Keyboard;
+   Input->BindKey(Key, IE_Pressed, this, Press);
+   FInputKeyBinding Binding(FInputChord(Key), IE_Released);
+   Binding.KeyDelegate.GetDelegateForManualSet().BindWeakLambda(this, [this, Other, Release]
+   {
+    const auto* PC = Character ? Cast<APlayerController>(Character->GetController()) : nullptr;
+    if (!PC || !PC->IsInputKeyDown(Other)) (this->*Release)();
+   });
+   Input->KeyBindings.Add(MoveTemp(Binding));
+  }
+ };
+ BindHeld(EKeys::LeftMouseButton, BBSBGamepad::Primary, &UBBSBFieldActionComponent::PrimaryDown, &UBBSBFieldActionComponent::PrimaryUp);
+ BindHeld(EKeys::RightMouseButton, BBSBGamepad::Secondary, &UBBSBFieldActionComponent::SecondaryDown, &UBBSBFieldActionComponent::SecondaryUp);
+ BindHeld(EKeys::F, BBSBGamepad::Interact, &UBBSBFieldActionComponent::QuickBunniarDown, &UBBSBFieldActionComponent::QuickBunniarUp);
+ BindHeld(EKeys::E, BBSBGamepad::SwitchEquipment, &UBBSBFieldActionComponent::EquipmentTabDown, &UBBSBFieldActionComponent::EquipmentTabUp);
+ Input->BindKey(EKeys::LeftMouseButton, IE_DoubleClick, this, &UBBSBFieldActionComponent::PrimaryDown);
+ Input->BindKey(EKeys::RightMouseButton, IE_DoubleClick, this, &UBBSBFieldActionComponent::SecondaryDown);
+ Input->BindKey(EKeys::MouseScrollUp, IE_Pressed, this, &UBBSBFieldActionComponent::EquipmentScrollUp).bConsumeInput=false;
+ Input->BindKey(EKeys::MouseScrollDown, IE_Pressed, this, &UBBSBFieldActionComponent::EquipmentScrollDown).bConsumeInput=false;
+ for (const FKey& Key : {EKeys::Q, BBSBGamepad::Concerto})
+  Input->BindKey(Key, IE_Pressed, this, &UBBSBFieldActionComponent::UltimateDown);
+ for (const FKey& Key : {EKeys::Tab, BBSBGamepad::Inventory})
+  Input->BindKey(Key, IE_Pressed, this, &UBBSBFieldActionComponent::ToggleInventory);
+ for (const FKey& Key : {EKeys::M, BBSBGamepad::Map})
+  Input->BindKey(Key, IE_Pressed, this, &UBBSBFieldActionComponent::ToggleWorldMap);
+ for (const FKey& Key : {EKeys::Gamepad_DPad_Left, EKeys::Gamepad_DPad_Right})
+  Input->BindKey(Key, IE_Pressed, this, &UBBSBFieldActionComponent::GamepadCycleEquipment).bConsumeInput=false;
 	if (bEnablePracticeControls)
 	{
 		Input->BindKey(EKeys::R, IE_Pressed, this, &UBBSBFieldActionComponent::ResetPracticeProps);
@@ -240,6 +257,12 @@ void UBBSBFieldActionComponent::BindControls()
 
 void UBBSBFieldActionComponent::PrimaryDown()
 {
+ if (auto* Dialogue=Character ? Character->FindComponentByClass<UBBSBInteractionComponent>() : nullptr;
+     Dialogue && Dialogue->bDialogueActive)
+ {
+  Dialogue->AdvanceDialogue();
+  return;
+ }
  if(auto* P=Cast<ABBSBCharacter>(Character);P && P->Respawn && P->Respawn->TryActivateFromAim())return;
  if(IsBunniarControlActive())BeginBunniarPrimary(1);else BeginGesture(0);
 }
@@ -248,7 +271,7 @@ bool UBBSBFieldActionComponent::BeginBunniarPrimary(uint8 Source)
 {
  if(BunniarPrimarySources) { BunniarPrimarySources|=Source;return true; }
  bVisiblePointerTracked=false;
- if(auto* PC=Cast<APlayerController>(Character->GetController());PC && PC->bShowMouseCursor)
+ if(auto* PC=Cast<APlayerController>(Character->GetController());BBSBGamepad::UsesMouseAim(PC))
  { float X,Y;if(PC->GetMousePosition(X,Y)) { LastVisiblePointer=FVector2D(X,Y);bVisiblePointerTracked=true; } }
  BeginGesture(0);if(!Channels[0].bHeld)return false;BunniarPrimarySources=Source;return true;
 }
@@ -265,7 +288,8 @@ void UBBSBFieldActionComponent::QuickBunniarDown()
  auto* I=Character->FindComponentByClass<UBBSBInteractionComponent>();if(!I)return;
  if(I->bDialogueActive) { I->AdvanceDialogue();return; }
  auto* Hunting=Character->FindComponentByClass<UBBSBHuntingComponent>();FHitResult LootHit;
- const bool HasTarget=I->FindQuickInteraction(LootHit);
+ int32 LootId=INDEX_NONE;
+ const bool HasTarget=I->FindQuickInteractionTarget(LootHit,&LootId);
  // Mounting is performed by Reparado; it does not borrow or redirect Bunniar.
  AActor* Handler = BBSBBunniarSurface::Resolve(LootHit.GetActor());
  auto* Player = Cast<ABBSBCharacter>(Character);
@@ -279,9 +303,8 @@ void UBBSBFieldActionComponent::QuickBunniarDown()
  }
  if(!BunniarPrimarySources)
  {
-  auto* Loot=Cast<ABBSBLootPickup>(LootHit.GetActor());
   if(!HasTarget)return;
-  if(Loot) { if(Hunting)Hunting->TryBeginQuickCollection(Loot);return; }
+  if(LootId!=INDEX_NONE) { if(Hunting)Hunting->TryBeginQuickCollection(LootId);return; }
   if (BBSBBunniarSurface::TryQuickUse(Handler, Player, Cast<ABBSBBunniarCompanion>(BunniarEquipment), LootHit)) return;
  }
  if(Hunting && Hunting->bCollectionHeld)return;
@@ -311,6 +334,12 @@ void UBBSBFieldActionComponent::SecondaryDown() { BeginGesture(1); }
 void UBBSBFieldActionComponent::SecondaryUp() { if(auto* P=Cast<ABBSBCharacter>(Character);P && P->RepairTool)P->RepairTool->ReleaseBoard();EndGesture(1);if(!BunniarPrimarySources)bBunniarShortcutActive=false; }
 void UBBSBFieldActionComponent::EquipmentScrollUp() { ScrollEquipmentWheel(-1); }
 void UBBSBFieldActionComponent::EquipmentScrollDown() { ScrollEquipmentWheel(1); }
+void UBBSBFieldActionComponent::GamepadCycleEquipment(FKey Key)
+{
+ const auto* Combat = Character ? Character->FindComponentByClass<UBBSBCombatComponent>() : nullptr;
+ if (Combat && (Combat->IsStageLocked() || Combat->bExternalRhythmGrab)) return;
+ CycleEquipmentWheel(Key == EKeys::Gamepad_DPad_Left ? -1 : 1);
+}
 void UBBSBFieldActionComponent::ToggleHelp() { bHelpVisible = !bHelpVisible; }
 void UBBSBFieldActionComponent::ToggleWorldMap()
 { if(auto* P=Cast<ABBSBCharacter>(Character);P && P->WorldMap)P->WorldMap->ToggleMap(); }
@@ -352,6 +381,9 @@ void UBBSBFieldActionComponent::BeginGesture(int32 Channel)
  if(bTutorialEquipmentGate && !InteractionEquipment() && (!TutorialWeaponInstance.IsValid() || EquippedWeaponInstance!=TutorialWeaponInstance))return;
  if(bEquipmentWheelOpen) { if(Channel==0)ConfirmEquipmentWheelClick();return; }
  if(bEquipmentInputBlocked)return;
+ if (const auto* PC = Character ? Cast<APlayerController>(Character->GetController()) : nullptr;
+     PC && BBSBGamepad::IsActive(PC))
+  if (const auto* H = Character->FindComponentByClass<UBBSBHuntingComponent>(); H && H->bInventoryOpen) return;
  if(auto* Dialogue=Character ? Character->FindComponentByClass<UBBSBInteractionComponent>():nullptr;Dialogue && Dialogue->bDialogueActive && Channel==0) { Dialogue->AdvanceDialogue();return; }
  if(const auto* P=Cast<ABBSBCharacter>(Character);P && P->EquipmentGrowth && P->EquipmentGrowth->bConcertoActive)return;
  if(bInventoryLoadoutManaged && ((InteractionEquipment() && !bBunniarAvailable) || (!InteractionEquipment() && !AvailableWeapons.Contains(PrototypeWeapon))))return;
@@ -376,7 +408,7 @@ void UBBSBFieldActionComponent::BeginGesture(int32 Channel)
   if (CarryThrowTarget.IsValid()) return;
   if (auto* Object = HeldBunniarCarry(); Object && IsGestureChannelHeld(0))
   {
-   CarryThrowTarget = Object;
+   CarryThrowTarget = Object->GetActor();
    return;
   }
  }
@@ -446,11 +478,12 @@ void UBBSBFieldActionComponent::TickComponent(float DT, ELevelTick TickType, FAc
 	APlayerController* PC = Cast<APlayerController>(Character->GetController());
 	if (!PC) { BoundInput.Reset(); return; }
 	BindControls();
+ if (bEquipmentTabHeld && !BBSBGamepad::IsHeld(PC,EKeys::E,BBSBGamepad::SwitchEquipment)) EquipmentTabUp();
  if (CarryThrowTarget.IsValid() &&
-     (!PreparedCarryThrow() || (!bSyntheticInput && !PC->IsInputKeyDown(EKeys::RightMouseButton)))) CarryThrowTarget.Reset();
+     (!PreparedCarryThrow() || (!bSyntheticInput && !BBSBGamepad::IsHeld(PC,EKeys::RightMouseButton,BBSBGamepad::Secondary)))) CarryThrowTarget.Reset();
  if(bDeathEquipmentFrozen || bStoryPresentationHidden) { ClearHover();return; }
 
- if(bBunniarZoomHeld && (!CanUseBunniarZoom() || (!bSyntheticInput && !PC->IsInputKeyDown(EKeys::RightMouseButton)) ||
+ if(bBunniarZoomHeld && (!CanUseBunniarZoom() || (!bSyntheticInput && !BBSBGamepad::IsHeld(PC,EKeys::RightMouseButton,BBSBGamepad::Secondary)) ||
     (FSlateApplication::IsInitialized() && !FSlateApplication::Get().IsActive()))) bBunniarZoomHeld=false;
 	if (!FloatingWeapon) CreateWeapon();
 	TickEquipmentSelection();
@@ -477,10 +510,10 @@ void UBBSBFieldActionComponent::TickComponent(float DT, ELevelTick TickType, FAc
 	// Losing window focus must never leave a held gesture or camera capture latched.
 	if (!bSyntheticInput)
 	{
-  if((BunniarPrimarySources&1) && !PC->IsInputKeyDown(EKeys::LeftMouseButton))EndBunniarPrimary(1);
-  if((BunniarPrimarySources&2) && !PC->IsInputKeyDown(EKeys::F))EndBunniarPrimary(2);
-		if (Channels[0].bHeld && !BunniarPrimarySources && !PC->IsInputKeyDown(EKeys::LeftMouseButton)) Channels[0].Cancel();
-		if (Channels[1].bHeld && !PC->IsInputKeyDown(EKeys::RightMouseButton)) Channels[1].Cancel();
+  if((BunniarPrimarySources&1) && !BBSBGamepad::IsHeld(PC,EKeys::LeftMouseButton,BBSBGamepad::Primary))EndBunniarPrimary(1);
+  if((BunniarPrimarySources&2) && !BBSBGamepad::IsHeld(PC,EKeys::F,BBSBGamepad::Interact))EndBunniarPrimary(2);
+		if (Channels[0].bHeld && !BunniarPrimarySources && !BBSBGamepad::IsHeld(PC,EKeys::LeftMouseButton,BBSBGamepad::Primary)) Channels[0].Cancel();
+		if (Channels[1].bHeld && !BBSBGamepad::IsHeld(PC,EKeys::RightMouseButton,BBSBGamepad::Secondary)) Channels[1].Cancel();
 	}
 	UpdateMouseMotion(Now);
 
@@ -534,10 +567,20 @@ void UBBSBFieldActionComponent::UpdateMouseMotion(double Now)
 	}
  // Visible-cursor keyboard and mouse holds sample the same pointer, including
  // platforms where MouseX/MouseY are only delivered during mouse capture.
- if(!bSyntheticInput && IsBunniarControlActive() && PC->bShowMouseCursor)
+ if(!bSyntheticInput && IsBunniarControlActive() && BBSBGamepad::UsesMouseAim(PC))
  { float X,Y;if(PC->GetMousePosition(X,Y)) { const FVector2D At(X,Y);MX=bVisiblePointerTracked ? At.X-LastVisiblePointer.X:0;MY=bVisiblePointerTracked ? LastVisiblePointer.Y-At.Y:0;LastVisiblePointer=At;bVisiblePointerTracked=true; } }
  else bVisiblePointerTracked=false;
-	const FVector2D Motion=bEquipmentWheelOpen ? FVector2D::ZeroVector:bSyntheticInput ? SyntheticMotion : FVector2D(MX,MY);
+ FVector2D Motion(MX,MY);
+ if (bSyntheticInput) Motion=SyntheticMotion;
+ else if (BBSBGamepad::IsActive(PC) && IsGestureCaptured())
+ {
+  // Match the mouse recognizer's pixel units while keeping travel stable across frame rates.
+  const FVector2D Stick = BBSBGamepad::RightStick(PC);
+  const float Speed = FMath::Max(1450.f, FlickSpeed * 1.75f);
+  const float StepSeconds = FMath::Min(GetWorld()->GetDeltaSeconds(), .066f);
+  Motion = Stick * (Stick.Size() * Speed * StepSeconds);
+ }
+ if (bEquipmentWheelOpen) Motion=FVector2D::ZeroVector;
 	SyntheticMotion=FVector2D::ZeroVector;
 	if (InteractionEquipment() && bEquipmentPointerCaptured && !bEquipmentWheelOpen) EquipmentPointerMotion.ExecuteIfBound(FVector2D(Motion.X,-Motion.Y));
 	const auto Settings=GetGestureSettings();
@@ -706,7 +749,7 @@ FVector UBBSBFieldActionComponent::FindAimPoint() const
 {
 	const APlayerController* PC = IsValid(Character) ? Cast<APlayerController>(Character->GetController()):nullptr;
 	if (!IsValid(PC) || !PC->IsLocalController() || !GetWorld()) return FindPrototypeCursorPoint();
- if(PC->bShowMouseCursor)return FindPrototypeCursorPoint();
+ if(BBSBGamepad::UsesMouseAim(PC))return FindPrototypeCursorPoint();
 	FVector Eye; FRotator Rotation;
 	PC->GetPlayerViewPoint(Eye,Rotation);
 	const UBBSBCombatComponent* Combat=Character->FindComponentByClass<UBBSBCombatComponent>();
@@ -1408,7 +1451,11 @@ void ABBSBFieldPracticeHUD::DrawHUD()
 	if (!Canvas || !Actions) return;
  if(const auto* Combat=Pawn->FindComponentByClass<UBBSBCombatComponent>()) Combat->DrawDamageVignette(this,Canvas);
  if(const auto* Hunting=Pawn->FindComponentByClass<UBBSBHuntingComponent>()) { Hunting->DrawFeedback(this,Canvas);if(Hunting->bInventoryOpen)Hunting->DrawLootNames(this,Canvas); }
- if(const auto* I=Pawn->FindComponentByClass<UBBSBInteractionComponent>())I->DrawQuickInteraction(this,Canvas);
+ if (const auto* I=Pawn->FindComponentByClass<UBBSBInteractionComponent>())
+ {
+  I->DrawBunniarSpeech(this,Canvas);
+  I->DrawQuickInteraction(this,Canvas);
+ }
  if(const auto* G=UBBSBGuideSubsystem::Get(this))G->DrawHints(this,Canvas);
 	const float Scale=FMath::Clamp(Canvas->SizeX/1280.f,0.7f,1.35f);
 	const float W=Canvas->SizeX, H=Canvas->SizeY;
@@ -1419,7 +1466,7 @@ void ABBSBFieldPracticeHUD::DrawHUD()
  // The compact clockwise ring reports dash recovery even without a wire module.
  if(Actions->GetDodgeCooldownRemaining()>0.f)
  {
-  float X=CX,Y=CY;if(const auto* PC=GetOwningPlayerController();PC && PC->bShowMouseCursor)PC->GetMousePosition(X,Y);
+  float X=CX,Y=CY;if(const auto* PC=GetOwningPlayerController();BBSBGamepad::UsesMouseAim(PC))PC->GetMousePosition(X,Y);
   const FVector2D At(X,Y);const float R=22.f*Scale,Progress=Actions->DodgeCooldownProgress();
   auto Ring=[&](float Inner,float Outer,float Fill,FLinearColor Color)
   {
@@ -1441,7 +1488,7 @@ void ABBSBFieldPracticeHUD::DrawHUD()
  {
   const auto* T=Player->Traversal.Get();
   float AimX=CX,AimY=CY;
-  if(const auto* PC=GetOwningPlayerController();PC && PC->bShowMouseCursor) PC->GetMousePosition(AimX,AimY);
+  if(const auto* PC=GetOwningPlayerController();BBSBGamepad::UsesMouseAim(PC)) PC->GetMousePosition(AimX,AimY);
   const float AimScale=FMath::Clamp(W/1280.f,.7f,1.4f);
   const bool Locked=Player->Combat && Player->Combat->HasTargetLock();
   if(Locked)

@@ -1,4 +1,5 @@
 #include "Field/BBSBFieldActions.h"
+#include "Input/BBSBGamepad.h"
 #include "Caravan/BBSBCaravan.h"
 #include "BBSBCharacter.h"
 #include "Character/BBSBTraversal.h"
@@ -60,7 +61,7 @@ void UBBSBFieldActionComponent::UpdateAimPresentation()
  if(IsEquipmentTarget(Hit.GetActor()))
  {
   AimPresentation=BuddyAnchor ? EBBSBAimPresentation::Diamond:EBBSBAimPresentation::Interactive;
-  AimPresentationColor=Cast<ABBSBInteractionNPC>(Hit.GetActor()) ? NPCAimColor:Cast<ABBSBCarryObject>(Hit.GetActor()) ? CarryAimColor:Cast<ABBSBInkEnemy>(Hit.GetActor()) ? AttackAimColor:FieldEquipment ? DeviceAimColor:AttackAimColor;
+  AimPresentationColor=Cast<ABBSBInteractionNPC>(Hit.GetActor()) ? NPCAimColor:FBBSBCarryMotion::Find(Hit.GetActor()) ? CarryAimColor:Cast<ABBSBInkEnemy>(Hit.GetActor()) ? AttackAimColor:FieldEquipment ? DeviceAimColor:AttackAimColor;
   return;
  }
  AimPresentation=BuddyAnchor ? EBBSBAimPresentation::Diamond:EBBSBAimPresentation::Surface;AimPresentationColor=SurfaceAimColor;
@@ -82,17 +83,17 @@ void UBBSBFieldActionComponent::UpdateAimPresentation()
  SurfaceAimDecal->SetVisibility(true);
 }
 
-ABBSBCarryObject* UBBSBFieldActionComponent::HeldBunniarCarry() const
+FBBSBCarryMotion* UBBSBFieldActionComponent::HeldBunniarCarry() const
 {
  const auto* Buddy = Cast<ABBSBBunniarCompanion>(InteractionEquipment());
  if (!Buddy || !Buddy->bSurfaceAttached || !IsValid(Buddy->SurfaceComponent)) return nullptr;
- auto* Object = Cast<ABBSBCarryObject>(Buddy->SurfaceComponent->GetOwner());
- return IsValid(Object) && Object->bCarried && !Object->bBroken && Object->CarryingCharacter() == Character ? Object : nullptr;
+ auto* Object = FBBSBCarryMotion::Find(Buddy->SurfaceComponent->GetOwner());
+ return Object && Object->IsCarried() && !Object->IsBroken() && Object->CarryingCharacter() == Character ? Object : nullptr;
 }
 
-ABBSBCarryObject* UBBSBFieldActionComponent::PreparedCarryThrow() const
+FBBSBCarryMotion* UBBSBFieldActionComponent::PreparedCarryThrow() const
 {
- auto* Object = CarryThrowTarget.Get();
+ auto* Object = FBBSBCarryMotion::Find(CarryThrowTarget.Get());
  const auto* Player = Cast<ABBSBCharacter>(Character);
  if (!Object || !Player || !IsGestureChannelHeld(0) || bEquipmentInputBlocked || bEquipmentWheelOpen ||
      bDeathEquipmentFrozen || bStoryPresentationHidden || bDodging || !GetWorld() || GetWorld()->IsPaused() ||
@@ -103,7 +104,7 @@ ABBSBCarryObject* UBBSBFieldActionComponent::PreparedCarryThrow() const
  return HeldBunniarCarry() == Object ? Object : nullptr;
 }
 
-void UBBSBFieldActionComponent::CancelCarryThrow(const ABBSBCarryObject* Object)
+void UBBSBFieldActionComponent::CancelCarryThrow(const AActor* Object)
 {
  if (CarryThrowTarget.Get() == Object) CarryThrowTarget.Reset();
 }
@@ -113,56 +114,164 @@ bool UBBSBFieldActionComponent::IsCarryThrowPreviewActive() const
  return PreparedCarryThrow() != nullptr;
 }
 
+namespace
+{
+struct FCarryThrowScreenPoint
+{
+ FVector2D Position;
+ float Progress;
+};
+
+void AddThrowPreviewTriangle(TArray<FCanvasUVTri>& Triangles, FVector2D A, FVector2D B, FVector2D C,
+                             FLinearColor ColorA, FLinearColor ColorB, FLinearColor ColorC)
+{
+ FCanvasUVTri& Triangle = Triangles.AddDefaulted_GetRef();
+ Triangle.V0_Pos = A; Triangle.V1_Pos = B; Triangle.V2_Pos = C;
+ Triangle.V0_UV = Triangle.V1_UV = Triangle.V2_UV = FVector2D::ZeroVector;
+ Triangle.V0_Color = ColorA; Triangle.V1_Color = ColorB; Triangle.V2_Color = ColorC;
+}
+
+void AddThrowPreviewQuad(TArray<FCanvasUVTri>& Triangles, FVector2D StartLeft, FVector2D StartRight,
+                         FVector2D EndLeft, FVector2D EndRight, FLinearColor StartColor, FLinearColor EndColor)
+{
+ AddThrowPreviewTriangle(Triangles, StartLeft, StartRight, EndLeft, StartColor, StartColor, EndColor);
+ AddThrowPreviewTriangle(Triangles, EndLeft, StartRight, EndRight, EndColor, StartColor, EndColor);
+}
+
+void AddThrowPreviewRibbon(TArray<FCanvasUVTri>& Triangles, TConstArrayView<FCarryThrowScreenPoint> Screen, float Scale)
+{
+ struct FEdge
+ {
+  FVector2D Left, InnerLeft, InnerRight, Right;
+  FLinearColor Fill;
+ };
+ auto EdgeAt = [&](int32 Index)
+ {
+  const FCarryThrowScreenPoint& Point = Screen[Index];
+  const FVector2D Direction = (Screen[FMath::Min(Index + 1, Screen.Num() - 1)].Position -
+                               Screen[FMath::Max(0, Index - 1)].Position).GetSafeNormal();
+  const FVector2D Side(-Direction.Y, Direction.X);
+  const float HalfWidth = FMath::Lerp(6.4f, .70f, Point.Progress) * Scale;
+  const float InnerHalfWidth = FMath::Max(0.f, HalfWidth - Scale);
+  const float Opacity = .98f * (1.f - FMath::SmoothStep(.12f, 1.f, Point.Progress));
+  return FEdge{Point.Position - Side * HalfWidth, Point.Position - Side * InnerHalfWidth,
+               Point.Position + Side * InnerHalfWidth, Point.Position + Side * HalfWidth,
+               FLinearColor::White.CopyWithNewOpacity(Opacity)};
+ };
+
+ const FLinearColor White = FLinearColor::White;
+ const FEdge First = EdgeAt(0);
+ FEdge Previous = First;
+ for (int32 Index = 1; Index < Screen.Num(); ++Index)
+ {
+  const FEdge Next = EdgeAt(Index);
+  AddThrowPreviewQuad(Triangles, Previous.InnerLeft, Previous.InnerRight, Next.InnerLeft, Next.InnerRight, Previous.Fill, Next.Fill);
+  AddThrowPreviewQuad(Triangles, Previous.Left, Previous.InnerLeft, Next.Left, Next.InnerLeft, White, White);
+  AddThrowPreviewQuad(Triangles, Previous.InnerRight, Previous.Right, Next.InnerRight, Next.Right, White, White);
+  Previous = Next;
+ }
+
+ // Close the outline at both ends without extending the forecast beyond its last position.
+ const FVector2D FirstSegment = Screen[1].Position - Screen[0].Position;
+ const FVector2D LastSegment = Screen.Last().Position - Screen[Screen.Num() - 2].Position;
+ const double CapWidth = 1.25 * Scale;
+ const FVector2D FirstCap = FirstSegment.GetSafeNormal() * FMath::Min(FirstSegment.Size(), CapWidth);
+ const FVector2D LastCap = LastSegment.GetSafeNormal() * FMath::Min(LastSegment.Size(), CapWidth);
+ AddThrowPreviewQuad(Triangles, First.Left, First.Right, First.Left + FirstCap, First.Right + FirstCap, White, White);
+ AddThrowPreviewQuad(Triangles, Previous.Left - LastCap, Previous.Right - LastCap, Previous.Left, Previous.Right, White, White);
+}
+
+struct FImpactRimBand
+{
+ float RadiusFraction;
+ float Opacity;
+};
+
+// Approximate the Fresnel profile of a white translucent sphere in the HUD.
+constexpr FImpactRimBand ImpactRimBands[] = {{.70f, .17f}, {.90f, .30f}, {.97f, .69f}, {1.f, .97f}, {1.06f, 0.f}};
+constexpr int32 ImpactSides = 24;
+constexpr int32 ImpactTriangleCount = ImpactSides * (2 * UE_ARRAY_COUNT(ImpactRimBands) - 1);
+
+void AddThrowPreviewImpact(TArray<FCanvasUVTri>& Triangles, FVector2D Centre, float Radius)
+{
+ const FLinearColor CentreColor = FLinearColor::White.CopyWithNewOpacity(.15f);
+ FVector2D PreviousDirection(1.f, 0.f);
+ for (int32 Side = 1; Side <= ImpactSides; ++Side)
+ {
+  const float Angle = 2.f * PI * Side / ImpactSides;
+  float Sine, Cosine;
+  FMath::SinCos(&Sine, &Cosine, Angle);
+  const FVector2D Direction(Cosine, Sine);
+  float InnerRadius = Radius * ImpactRimBands[0].RadiusFraction;
+  FLinearColor InnerColor = FLinearColor::White.CopyWithNewOpacity(ImpactRimBands[0].Opacity);
+  AddThrowPreviewTriangle(Triangles, Centre, Centre + PreviousDirection * InnerRadius, Centre + Direction * InnerRadius,
+                          CentreColor, InnerColor, InnerColor);
+  for (int32 Band = 1; Band < UE_ARRAY_COUNT(ImpactRimBands); ++Band)
+  {
+   const float OuterRadius = Radius * ImpactRimBands[Band].RadiusFraction;
+   const FLinearColor OuterColor = FLinearColor::White.CopyWithNewOpacity(ImpactRimBands[Band].Opacity);
+   AddThrowPreviewQuad(Triangles, Centre + PreviousDirection * InnerRadius, Centre + Direction * InnerRadius,
+                        Centre + PreviousDirection * OuterRadius, Centre + Direction * OuterRadius, InnerColor, OuterColor);
+   InnerRadius = OuterRadius;
+   InnerColor = OuterColor;
+  }
+  PreviousDirection = Direction;
+ }
+}
+}
+
 void UBBSBFieldActionComponent::DrawCarryThrowPreview(AHUD* HUD, UCanvas* Canvas) const
 {
  const auto* Object = PreparedCarryThrow();
  const auto* PC = HUD ? HUD->GetOwningPlayerController() : nullptr;
- if (!Object || !PC || !Canvas) return;
+ if (!Object || !PC || !Canvas || !Canvas->Canvas) return;
 
- const TArray<FVector> Path = Object->ForwardThrowPreviewPath();
- TArray<FVector2D, TInlineAllocator<16>> Screen;
- for (const FVector& WorldPoint : Path)
+ const FBBSBCarryThrowPreview Preview = Object->BuildForwardThrowPreview();
+ if (Preview.Points.IsEmpty()) return;
+
+ TArray<FCarryThrowScreenPoint, TInlineAllocator<FBBSBCarryThrowPreview::SegmentCount + 1>> Screen;
+ for (int32 Index = 0; Index < Preview.Points.Num(); ++Index)
  {
   FVector2D Point;
-  if (!PC->ProjectWorldLocationToScreen(WorldPoint, Point, true)) break;
-  if (Screen.IsEmpty() || FVector2D::DistSquared(Screen.Last(), Point) > .16) Screen.Add(Point);
+  if (!PC->ProjectWorldLocationToScreen(Preview.Points[Index], Point, true)) break;
+  // Keep the profile tied to the original flight even when a sweep cuts the path short.
+  const FCarryThrowScreenPoint Sample{Point, Preview.ProgressAt(Index)};
+  if (Screen.IsEmpty() || FVector2D::DistSquared(Screen.Last().Position, Point) > .16)
+   Screen.Add(Sample);
+  else if (Index == Preview.Points.Num() - 1)
+   Screen.Last() = Sample;
  }
- if (Screen.Num() < 2) return;
 
- struct FEdge { FVector2D Left, Right; FLinearColor Color; };
  const float Scale = FMath::Clamp(Canvas->SizeX / 1280.f, .7f, 1.5f);
- const FLinearColor StartColor(1.f, .29f, .46f, .98f);
- const FLinearColor EndColor(1.f, .76f, .70f, 0.f);
- auto Edge = [&](int32 Index)
- {
-  const float T = float(Index) / (Screen.Num() - 1);
-  const FVector2D Direction = (Screen[FMath::Min(Index + 1, Screen.Num() - 1)] - Screen[FMath::Max(0, Index - 1)]).GetSafeNormal();
-  const FVector2D Side(-Direction.Y, Direction.X);
-  const float HalfWidth = FMath::Lerp(3.2f, .35f, T) * Scale;
-  return FEdge{Screen[Index] - Side * HalfWidth, Screen[Index] + Side * HalfWidth,
-               FMath::Lerp(StartColor, EndColor, FMath::SmoothStep(.12f, 1.f, T))};
- };
  TArray<FCanvasUVTri> Triangles;
- Triangles.Reserve((Screen.Num() - 1) * 2);
- auto AddTriangle = [&](FVector2D A, FVector2D B, FVector2D C, FLinearColor ColorA, FLinearColor ColorB, FLinearColor ColorC)
+ Triangles.Reserve(FMath::Max(0, Screen.Num() - 1) * 6 + 4 + (Preview.bEndsAtHit ? ImpactTriangleCount : 0));
+ if (Screen.Num() >= 2) AddThrowPreviewRibbon(Triangles, Screen, Scale);
+
+ FVector2D Centre;
+ const FVector EndPoint = Preview.Points.Last();
+ if (Preview.bEndsAtHit && PC->ProjectWorldLocationToScreen(EndPoint, Centre, true))
  {
-  FCanvasUVTri& Tri = Triangles.AddDefaulted_GetRef();
-  Tri.V0_Pos = A; Tri.V1_Pos = B; Tri.V2_Pos = C;
-  Tri.V0_UV = Tri.V1_UV = Tri.V2_UV = FVector2D::ZeroVector;
-  Tri.V0_Color = ColorA; Tri.V1_Color = ColorB; Tri.V2_Color = ColorC;
- };
- FEdge Previous = Edge(0);
- for (int32 Index = 1; Index < Screen.Num(); ++Index)
- {
-  const FEdge Next = Edge(Index);
-  AddTriangle(Previous.Left, Previous.Right, Next.Left, Previous.Color, Previous.Color, Next.Color);
-  AddTriangle(Next.Left, Previous.Right, Next.Right, Next.Color, Previous.Color, Next.Color);
-  Previous = Next;
+  FVector ViewLocation;
+  FRotator ViewRotation;
+  PC->GetPlayerViewPoint(ViewLocation, ViewRotation);
+  FVector2D Rim;
+  float Radius = 9.f * Scale;
+  const FVector RadiusOffset = ViewRotation.RotateVector(FVector::RightVector) * 22.f;
+  if (PC->ProjectWorldLocationToScreen(EndPoint + RadiusOffset, Rim, true))
+   Radius = FMath::Clamp(float(FVector2D::Distance(Centre, Rim)), 7.f * Scale, 17.f * Scale);
+  AddThrowPreviewImpact(Triangles, Centre, Radius);
  }
- FCanvasTriangleItem Ribbon(Triangles, GWhiteTexture);
- Ribbon.BlendMode = SE_BLEND_Translucent;
- Canvas->DrawItem(Ribbon);
+
+ if (Triangles.IsEmpty()) return;
+ FCanvasTriangleItem PreviewMesh(Triangles, GWhiteTexture);
+ PreviewMesh.BlendMode = SE_BLEND_Translucent;
+ // Higher sort keys draw first, behind the interaction hints and the rest of the HUD.
+ FCanvas& DrawCanvas = *Canvas->Canvas;
+ DrawCanvas.PushDepthSortKey(DrawCanvas.TopDepthSortKey() + 1);
+ Canvas->DrawItem(PreviewMesh);
+ DrawCanvas.PopDepthSortKey();
 }
+
 
 void UBBSBFieldActionComponent::DrawContextAim(AHUD* HUD,UCanvas* Canvas) const
 {
@@ -171,7 +280,7 @@ void UBBSBFieldActionComponent::DrawContextAim(AHUD* HUD,UCanvas* Canvas) const
  const auto* PC=Character ? Cast<APlayerController>(Character->GetController()):nullptr;
  if(!PC) return;
  float X=Canvas->SizeX*.5f,Y=Canvas->SizeY*.5f;
- if(PC->bShowMouseCursor) PC->GetMousePosition(X,Y);
+ if(BBSBGamepad::UsesMouseAim(PC)) PC->GetMousePosition(X,Y);
  const float S=FMath::Clamp(Canvas->SizeX/1280.f,.7f,1.4f);
  const FLinearColor Shade(.055f,.04f,.075f,.98f);
  TArray<BBSBOutlinedPaths::FPath> Paths;

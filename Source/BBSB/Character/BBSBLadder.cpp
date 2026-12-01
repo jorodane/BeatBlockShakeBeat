@@ -1,4 +1,5 @@
 #include "Character/BBSBTraversal.h"
+#include "Input/BBSBGamepad.h"
 #include "BBSBCharacter.h"
 #include "Combat/BBSBCombat.h"
 #include "Field/BBSBFieldActions.h"
@@ -179,7 +180,7 @@ void UBBSBTraversalComponent::TickLadder(float DT)
   }
   else
   {
-   const bool HopHeld=bLadderHopHeld || PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift);
+   const bool HopHeld=bLadderHopHeld || PC->IsInputKeyDown(EKeys::LeftShift) || PC->IsInputKeyDown(EKeys::RightShift) || PC->IsInputKeyDown(BBSBGamepad::Dash);
    const float TopCatchDistance=LadderLength-FMath::Max(20.f,LadderRungSpacing)*3.f-1.f;
    if(!bLadderStepping && (Input>.2f || HopHeld) && LadderDistance<TopCatchDistance)StartLadderStep(HopHeld);
    if(bLadderStepping)
@@ -258,6 +259,13 @@ FVector UBBSBTraversalComponent::LadderHand(bool Left) const
  const float N=FMath::Lerp(float(Rung(LadderStepFrom)),float(Rung(LadderStepTo)),T);
  return LadderBottom+LadderAxis*(N*Spacing)-LadderOut*Grip+Side*(Left ? -18.f:18.f)+FVector::UpVector*20.f;
 }
+FPlane UBBSBTraversalComponent::LadderGripPlane() const
+{
+ const FVector RungDirection = FVector::CrossProduct(FVector::UpVector, -LadderOut);
+ const FVector Outward = FVector::CrossProduct(LadderAxis, RungDirection).GetSafeNormal();
+ return FPlane(LadderHand(true), Outward);
+}
+
 FVector UBBSBTraversalComponent::LadderFoot(bool Left) const
 {
  const float Grip = RecentClimbable.IsValid() ? RecentClimbable->GripDepth : 32.f;

@@ -1,4 +1,5 @@
 #include "Character/BBSBRespawn.h"
+#include "Input/BBSBGamepad.h"
 #include "BBSBCharacter.h"
 #include "Caravan/BBSBCaravan.h"
 #include "Caravan/BBSBBunniarAnimation.h"
@@ -133,12 +134,16 @@ TSharedRef<SWidget> UBBSBRespawnWidget::RebuildWidget()
 void UBBSBRespawnWidget::FocusConfirm() { if(ConfirmButton)ConfirmButton->SetKeyboardFocus(); }
 void UBBSBRespawnWidget::Confirm() { if(Respawn)Respawn->RequestRespawn(); }
 
-FReply UBBSBRespawnWidget::NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Event)
+FReply UBBSBRespawnWidget::NativeOnPreviewKeyDown(const FGeometry& Geometry,const FKeyEvent& Event)
 {
- const auto Key=Event.GetKey();
- if(Key==EKeys::Enter || Key==EKeys::SpaceBar || Key==EKeys::Gamepad_FaceButton_Bottom) { Confirm();return FReply::Handled(); }
- if(Key==EKeys::Escape || Key==EKeys::Gamepad_FaceButton_Right)return FReply::Handled();
- return Super::NativeOnKeyDown(Geometry,Event);
+ const FKey Key = Event.GetKey();
+ if (Key == EKeys::Enter || Key == EKeys::SpaceBar || Key == BBSBGamepad::Confirm())
+ {
+  if (!Event.IsRepeat()) Confirm();
+  return FReply::Handled();
+ }
+ if (Key == EKeys::Escape || Key == BBSBGamepad::Cancel()) return FReply::Handled();
+ return Super::NativeOnPreviewKeyDown(Geometry,Event);
 }
 
 UBBSBRespawnComponent::UBBSBRespawnComponent()

@@ -125,6 +125,7 @@ public:
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Parkour|Dash contact",meta=(ClampMin="100",ClampMax="800",Units="cm/s")) float DashWallSlideSpeed=360.f;
  FVector LadderHand(bool Left) const;
  FVector LadderFoot(bool Left) const;
+ FPlane LadderGripPlane() const;
  float LadderClipPhase() const;
  UFUNCTION(BlueprintPure, Category="BBSB|Climb") UAnimSequence* ClimbAnimationOverride(bool bMantling) const;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Ladder",meta=(ClampMin="20",ClampMax="50",Units="cm")) float LadderRungSpacing=35.f;

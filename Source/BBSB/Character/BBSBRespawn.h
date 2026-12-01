@@ -81,7 +81,7 @@ public:
  void FocusConfirm();
 protected:
  virtual TSharedRef<SWidget> RebuildWidget() override;
- virtual FReply NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Event) override;
+ virtual FReply NativeOnPreviewKeyDown(const FGeometry& Geometry,const FKeyEvent& Event) override;
 private:
  UPROPERTY(Transient) TObjectPtr<UTextBlock> Message;
  UPROPERTY(Transient) TObjectPtr<UButton> ConfirmButton;

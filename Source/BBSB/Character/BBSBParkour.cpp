@@ -315,10 +315,22 @@ bool UBBSBTraversalComponent::TryLedgeClimb()
  }
  if(ParkourMode!=EBBSBParkourMode::LedgeHang || !ParkourSurface.IsValid()) return false;
  if(GetWorld()->GetTimeSeconds()-ParkourStartedAt<.12f) { bClimbQueued=true;return true; }
- const FVector From=Character->GetActorLocation(),Dip=From-FVector(0,0,2.f);float Apex,Seconds;
- if(!CapsulePathClear(From,Dip) || !PlanParkourJump(Dip,ParkourTo,LedgeNormal,ParkourTo.Z+ParkourJumpClearance,Apex,Seconds)) return false;
+ const FVector From=Character->GetActorLocation();
+ FVector Start=From;
+ float Apex=0.f,Seconds=0.f;
+ bool bPlanned=false;
+ // A low ledge can leave the hanging capsule close enough to the floor that its dip touches down.
+ for (const float Lift : {-2.f,0.f,2.f,4.f,8.f})
+ {
+  Start=From+FVector::UpVector*Lift;
+  if (!CapsulePathClear(From,Start) ||
+      !PlanParkourJump(Start,ParkourTo,LedgeNormal,ParkourTo.Z+ParkourJumpClearance,Apex,Seconds)) continue;
+  bPlanned=true;
+  break;
+ }
+ if (!bPlanned) return false;
  ClimbStartPelvisZ=Character->GetMesh()->GetSocketLocation(TEXT("pelvis")).Z-From.Z;
- ParkourEntryVelocity=Character->GetVelocity();ParkourFrom=From;ParkourJumpStart=Dip;ParkourApex=Apex;ParkourJumpSeconds=Seconds;ParkourJumpPreparation=FMath::Max(0.f,LedgePopPreparationSeconds);ParkourDuration=ParkourJumpPreparation+Seconds;
+ ParkourEntryVelocity=Character->GetVelocity();ParkourFrom=From;ParkourJumpStart=Start;ParkourApex=Apex;ParkourJumpSeconds=Seconds;ParkourJumpPreparation=FMath::Max(0.f,LedgePopPreparationSeconds);ParkourDuration=ParkourJumpPreparation+Seconds;
  ParkourMode=ParkourVisualMode=EBBSBParkourMode::Mantle;ParkourAge=0;ParkourStartedAt=GetWorld()->GetTimeSeconds();bParkourJumpPlanned=true;bParkourJumping=false;return true;
 }
 bool UBBSBTraversalComponent::BeginLadderTopClimb()

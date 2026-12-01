@@ -4,6 +4,7 @@
 #include "Combat/BBSBCombatVisuals.h"
 #include "Caravan/BBSBBunniarSurface.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SphereComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Engine/StaticMeshActor.h"
@@ -24,6 +25,8 @@ void ABBSBStage01Device::RebuildPhysicalPresentation()
  auto Empty=[](UStaticMeshComponent* C)
  { C->SetStaticMesh(nullptr);C->SetCollisionEnabled(ECollisionEnabled::NoCollision);C->SetVisibility(false); };
  Empty(Body);Empty(DoorLeft);Empty(DoorRight);for(UStaticMeshComponent* C:DeviceDetails)Empty(C);
+ Label->SetVisibility(!UsesLootChest());
+ if(UsesLootChest())return;
  Body->SetRelativeTransform(FTransform::Identity);Body->SetHiddenInGame(false);
  for(UStaticMeshComponent* C:DeviceDetails) { C->SetRelativeTransform(FTransform::Identity);C->SetHiddenInGame(false); }
  auto Part=[&](UStaticMeshComponent* C,const TCHAR* Shape,FVector Position,FVector Scale,FRotator Rotation,FLinearColor Color)
@@ -159,6 +162,9 @@ void ABBSBStage01Device::UpdatePhysicalPresentation(bool bSweepMotion,float Prev
   }
  }
  else for(const auto& Move:Moves)Move.Frame->SetWorldLocation(Move.Destination,false,nullptr,ETeleportType::TeleportPhysics);
+ // The opening stays at the device origin after the cover slides away.
+ const auto EntranceCollision=IsHatchOpen() ? ECollisionEnabled::QueryOnly:ECollisionEnabled::NoCollision;
+ if(HatchEntrance->GetCollisionEnabled()!=EntranceCollision)HatchEntrance->SetCollisionEnabled(EntranceCollision);
  if(Kind==EBBSBStage01Node::CargoLever)
  {
   Body->SetRelativeRotation(FRotator(0,Painted*300.f,90));

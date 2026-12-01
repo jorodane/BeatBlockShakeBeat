@@ -9,6 +9,8 @@
 #include "BBSBSession.generated.h"
 
 class ABBSBCharacter;class UBBSBSessionMenu;class UInputComponent;class UButton;class UVerticalBox;class UTextBlock;
+class USizeBox;class UBBSBInputGlyph;class UProgressBar;
+class FBBSBDialogueText;
 
 UENUM(BlueprintType)
 enum class EBBSBSavedMovement : uint8 { Ground, Falling, Glide, Ladder, WallSlide, LedgeHang };
@@ -25,6 +27,9 @@ struct FBBSBSessionActor
  UPROPERTY(SaveGame) float Value=0;
  UPROPERTY(SaveGame) bool bFlag=false;
  UPROPERTY(SaveGame) bool bSimulating=false;
+ UPROPERTY(SaveGame) TMap<TObjectPtr<UBBSBItemDefinition>, int32> ChestClaims;
+ UPROPERTY(SaveGame) bool bHasCarryPose=false;
+ UPROPERTY(SaveGame) FTransform CarryPose;
 };
 USTRUCT()
 struct FBBSBSessionLoot
@@ -162,6 +167,15 @@ public:
 };
 
 UCLASS()
+class UBBSBSettingsChoiceClick : public UObject
+{
+ GENERATED_BODY()
+public:
+ FSimpleDelegate Select;
+ UFUNCTION() void Click() { Select.ExecuteIfBound(); }
+};
+
+UCLASS()
 class BBSB_API UBBSBSessionMenu : public UBBSBPaperWidget
 {
  GENERATED_BODY()
@@ -170,17 +184,58 @@ public:
  void Refresh();
 protected:
  virtual TSharedRef<SWidget> RebuildWidget() override;
- virtual FReply NativeOnKeyDown(const FGeometry& Geometry,const FKeyEvent& Event) override;
+ virtual FReply NativeOnPreviewKeyDown(const FGeometry& Geometry,const FKeyEvent& Event) override;
+ virtual FReply NativeOnPreviewMouseButtonDown(const FGeometry& Geometry,const FPointerEvent& Event) override;
+ virtual void NativeTick(const FGeometry& Geometry,float DeltaTime) override;
 private:
+ enum class EPage : uint8 { Main, LoadList, Settings };
+
  UPROPERTY() TObjectPtr<UVerticalBox> Rows;
+ UPROPERTY() TObjectPtr<USizeBox> RowsSize;
+ UPROPERTY() TObjectPtr<UTextBlock> Heading;
  UPROPERTY() TObjectPtr<UTextBlock> Message;
  UPROPERTY() TArray<TObjectPtr<UBBSBSessionSlotClick>> Clicks;
- bool bLoadList=false;
+ EPage Page=EPage::Main;
+
+ UPROPERTY() TObjectPtr<USizeBox> PanelSize;
+ UPROPERTY() TObjectPtr<UVerticalBox> SettingsContent;
+ UPROPERTY() TObjectPtr<UVerticalBox> SettingRows;
+ UPROPERTY() TArray<TObjectPtr<UBBSBSettingsChoiceClick>> SettingClicks;
+ UPROPERTY() TArray<TObjectPtr<UBBSBSettingsChoiceClick>> OptionClicks;
+ UPROPERTY() TArray<TObjectPtr<UButton>> TabButtons;
+ UPROPERTY() TArray<TObjectPtr<UButton>> OptionButtons;
+ UPROPERTY() TObjectPtr<UButton> SettingsBackButton;
+ UPROPERTY() TObjectPtr<UTextBlock> DetailTitle;
+ UPROPERTY() TObjectPtr<UTextBlock> DetailDescription;
+ UPROPERTY() TObjectPtr<UWidget> InputPreview;
+ UPROPERTY() TObjectPtr<UTextBlock> RightFaceAction;
+ UPROPERTY() TObjectPtr<UTextBlock> BottomFaceAction;
+ UPROPERTY() TObjectPtr<UBBSBInputGlyph> SettingsBackGlyph;
+ UPROPERTY() TObjectPtr<USizeBox> AudioPreviewFrame;
+ UPROPERTY() TObjectPtr<UProgressBar> AudioPreview;
+ UPROPERTY() TObjectPtr<UTextBlock> DialoguePreview;
+ TSharedPtr<FBBSBDialogueText> DialogueExample;
+ int32 SettingsTabIndex=0;
+ int32 SettingIndex=0;
+
  UFUNCTION() void Continue();
  UFUNCTION() void NewGame();
  UFUNCTION() void LoadList();
+ UFUNCTION() void OpenSettings();
  UFUNCTION() void Back();
  UFUNCTION() void Save();
  UFUNCTION() void GuideNotes();
+
  UButton* AddButton(const FString& Label,bool Enabled=true);
+ void RefreshPage(EPage ReturningFrom);
+ void BuildSettings();
+ void BuildInputPreview(UVerticalBox* Details);
+ void BindSettingsButton(UButton* Button,FSimpleDelegate Select,bool bForOption=false);
+ void RefreshSettingRows();
+ void RefreshSettingValues();
+ void SelectSettingsTab(int32 Index,bool bFocusRow);
+ void FocusSetting(int32 Index);
+ void StepSetting(int32 Direction,bool bWrap);
+ bool HandleSettingsDirection(const FKey& Key,bool bRepeat);
+ void UpdateSettingsGlyphs(const FKey& Key);
 };

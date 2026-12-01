@@ -1,4 +1,5 @@
 #include "Combat/BBSBCombat.h"
+#include "Input/BBSBGamepad.h"
 #include "BBSBCharacter.h"
 #include "Character/BBSBCameraRotation.h"
 #include "Combat/BBSBCombatVisuals.h"
@@ -71,7 +72,7 @@ namespace
  FVector2D LockCursor(APlayerController* PC)
  {
   int32 W=0,H=0;PC->GetViewportSize(W,H);float X=W*.5f,Y=H*.5f;
-  if(PC->bShowMouseCursor && !PC->GetMousePosition(X,Y)) { X=W*.5f;Y=H*.5f; }
+  if(BBSBGamepad::UsesMouseAim(PC) && !PC->GetMousePosition(X,Y)) { X=W*.5f;Y=H*.5f; }
   return FVector2D(X,Y);
  }
 
@@ -245,7 +246,7 @@ bool UBBSBCombatComponent::HandleLockMouseInput(FVector2D ScreenDelta)
 void UBBSBCombatComponent::TickTargetLockMouse()
 {
  const auto* Player=Cast<ABBSBCharacter>(Character);auto* PC=Player ? Cast<APlayerController>(Player->GetController()):nullptr;
- if(!PC || !HasTargetLock() || !CanSelectTargetLock() || Player->Hunting->bInventoryOpen ||
+ if(!PC || BBSBGamepad::IsActive(PC) || !HasTargetLock() || !CanSelectTargetLock() || Player->Hunting->bInventoryOpen ||
     Player->EquipmentGrowth->bConcertoActive || Player->FieldActions->IsGestureCaptured() ||
     (FSlateApplication::IsInitialized() && !FSlateApplication::Get().IsActive()))
  { LockMouseMotion=FVector2D::ZeroVector;bLockPointerTracked=false;return; }
@@ -268,9 +269,27 @@ void UBBSBCombatComponent::NotifyLockedTargetDefeated(ABBSBInkEnemy* Defeated)
  ReleaseTargetLock();
 }
 
+void UBBSBCombatComponent::TickPadTargetSwitch()
+{
+ const auto* Player = Cast<ABBSBCharacter>(Character);
+ const auto* PC = Player ? Cast<APlayerController>(Player->GetController()) : nullptr;
+ const double X = BBSBGamepad::RightStick(PC).X;
+ if (FMath::Abs(X) < .28) bPadTargetSwitchArmed=true;
+ if (!bPadTargetSwitchArmed || FMath::Abs(X) < .65 || !BBSBGamepad::IsActive(PC)) return;
+ bPadTargetSwitchArmed=false;
+ if (!Player || PC->GetViewTarget()!=Character || Player->Hunting->bInventoryOpen ||
+     Player->Interaction->bDialogueActive || Player->FieldActions->bEquipmentInputBlocked ||
+     Player->FieldActions->IsGestureCaptured() || Player->EquipmentGrowth->bConcertoActive ||
+     (FSlateApplication::IsInitialized() && !FSlateApplication::Get().IsActive())) return;
+ const int32 Step = X>0 ? 1 : -1;
+ if (IsStageLocked()) CycleTarget(Step);
+ else if (HasTargetLock()) CycleTargetLock(Step);
+}
+
 void UBBSBCombatComponent::TickTargetLock()
 {
  TickTargetLockMouse();
+ TickPadTargetSwitch();
  // Handles removal/death from another source as well as the immediate damage event.
  if(FieldLockedTarget && (!IsValid(FieldLockedTarget) || FieldLockedTarget->bDefeated))NotifyLockedTargetDefeated(FieldLockedTarget);
  TargetLockCameraLift=FMath::FInterpTo(TargetLockCameraLift,HasTargetLock() ? FMath::Max(0.f,TargetLockCameraHeight):0.f,GetWorld()->GetDeltaSeconds(),12.f);

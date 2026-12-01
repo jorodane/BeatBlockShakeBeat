@@ -83,6 +83,7 @@ public:
  UPROPERTY(Transient) FTransform OpeningRestTransform;
  UFUNCTION(BlueprintCallable) void BeginOpeningRest(FTransform Pose);
  UFUNCTION(BlueprintCallable) void EndOpeningRest();
+ void SnapToPlayerAfterLoad(ABBSBCharacter& Player);
  UFUNCTION(BlueprintCallable) void SetOpeningBandaged(bool Visible);
  UPROPERTY(VisibleAnywhere, BlueprintReadOnly) bool bEquipped=false;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Bunniar|Presentation",meta=(ClampMin="0.05",Units="s")) float ReturnTravelSeconds=.40f;
@@ -154,6 +155,7 @@ private:
  FTransform SurfaceTransitFrom;
  double SurfaceTransitAt=0;
  float ReturnTransitSeconds=.40f;
+ FTransform FollowingPose(const ABBSBCharacter& Player,float Time,float Scale) const;
  bool bLastEquipped=false;
  bool bRestOccluded=false;
  bool bSurfaceReturning=false;

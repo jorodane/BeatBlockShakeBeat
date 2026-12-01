@@ -1,4 +1,6 @@
-﻿#include "Interaction/BBSBInteraction.h"
+#include "Interaction/BBSBInteraction.h"
+#include "Interaction/BBSBDialogueText.h"
+#include "UI/BBSBPlayerPreferences.h"
 #include "BBSBCharacter.h"
 #include "Caravan/BBSBCaravan.h"
 #include "Field/BBSBFieldActions.h"
@@ -111,6 +113,24 @@ FString UBBSBInteractionComponent::DisplayedLine() const
   else Mask.AppendChar(TEXT('.'));
  }
  return Mask;
+}
+
+void UBBSBInteractionComponent::SyncDialogueText(bool bRestart)
+{
+ if (!DialogueText) DialogueText = MakeShared<FBBSBDialogueText>();
+ const FString Text = DisplayedLine();
+ if (bRestart) DialogueText->Restart(Text);
+ else DialogueText->SetText(Text);
+}
+
+FString UBBSBInteractionComponent::RevealedDialogueLine() const
+{
+ return DialogueText ? DialogueText->RevealedText(BBSBPlayerPreferences::DialogueRate(DialogueCharactersPerSecond)) : FString();
+}
+
+bool UBBSBInteractionComponent::IsDialogueLineComplete() const
+{
+ return DialogueText && BubbleRevealProgress() >= 1.f && DialogueText->IsComplete(BBSBPlayerPreferences::DialogueRate(DialogueCharactersPerSecond));
 }
 
 void UBBSBInteractionComponent::UpdateCamera()

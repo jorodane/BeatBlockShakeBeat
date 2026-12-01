@@ -610,16 +610,29 @@ void UBBSBViewOcclusionComponent::UpdateFocusEdgePass()
  auto* Camera=Character ? Character->GetFollowCamera():nullptr;
  const auto* PC=Character ? Cast<APlayerController>(Character->GetController()):nullptr;
  const bool Wanted=!bSilhouetteEnding && Camera && PC && PC->IsLocalController();
- if(Wanted && !BoundFocusEdgeMaterial)
+ if(!Wanted)
  {
-  if(auto* Material=FocusEdgeMaterial.LoadSynchronous())
-  { Camera->AddOrUpdateBlendable(Material,1.f);BoundFocusEdgeMaterial=Material; }
- }
- else if(!Wanted && BoundFocusEdgeMaterial)
- {
-  if(Camera)Camera->RemoveBlendable(BoundFocusEdgeMaterial);
+  if(Camera && BoundFocusEdgeMaterial)Camera->RemoveBlendable(BoundFocusEdgeMaterial);
+  if(Camera && BoundSilhouetteMaterial)Camera->RemoveBlendable(BoundSilhouetteMaterial);
   BoundFocusEdgeMaterial=nullptr;
+  BoundSilhouetteMaterial=nullptr;
+  return;
  }
+ if(BoundFocusEdgeMaterial)return;
+ auto* Edges=FocusEdgeMaterial.LoadSynchronous();
+ if(!Edges)return;
+ Camera->AddOrUpdateBlendable(Edges,1.f);
+ BoundFocusEdgeMaterial=Edges;
+
+ auto* Outline=SilhouetteOutlineMaterial.LoadSynchronous();
+ if(!Outline)return;
+ // Older levels can supply the consumer. Stage 01 supplies both passes on the gameplay camera.
+ for(TActorIterator<APostProcessVolume> It(GetWorld());It;++It)
+  if(It->bEnabled && It->bUnbound && It->BlendWeight>0)
+   for(const auto& Entry:It->Settings.WeightedBlendables.Array)
+    if(Entry.Weight>0 && Entry.Object==Outline)return;
+ Camera->AddOrUpdateBlendable(Outline,1.f);
+ BoundSilhouetteMaterial=Outline;
 }
 
 bool UBBSBViewOcclusionComponent::IsOccludedSilhouetteActive() const
@@ -680,18 +693,4 @@ void UBBSBViewOcclusionComponent::UpdateOccludedSilhouettes(bool Active)
  }
  if(auto* Combat=Character ? Character->FindComponentByClass<UBBSBCombatComponent>():nullptr)
   if(Combat->HasTargetLock())Combat->FieldLockedTarget->SetSelected(true);
- auto* Camera=Character ? Character->GetFollowCamera():nullptr;if(!Camera)return;
- if(!Active)
- {
-  if(bAddedSilhouetteBlendable && BoundSilhouetteMaterial)Camera->RemoveBlendable(BoundSilhouetteMaterial);
-  bAddedSilhouetteBlendable=false;BoundSilhouetteMaterial=nullptr;return;
- }
- auto* Material=SilhouetteOutlineMaterial.LoadSynchronous();if(!Material)return;
- // Reuse the existing unbound outline pass. Generic levels get a camera fallback.
- bool Provided=false;
- for(TActorIterator<APostProcessVolume> It(GetWorld());It;++It)
-  if(It->bEnabled && It->bUnbound && It->BlendWeight>0)
-   for(const auto& Entry:It->Settings.WeightedBlendables.Array)
-    if(Entry.Weight>0 && Entry.Object==Material)Provided=true;
- if(!Provided) { Camera->AddOrUpdateBlendable(Material,1.f);BoundSilhouetteMaterial=Material;bAddedSilhouetteBlendable=true; }
 }

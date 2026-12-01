@@ -111,6 +111,20 @@ bool UBBSBFieldActionComponent::RequestWeaponInstance(FGuid Id)
  const bool Already=Id==EquippedWeaponInstance && Id==PresentedWeaponInstance && !FieldEquipment && int32(PrototypeWeapon)==E->Item->WeaponId;
  PendingEquipmentId=Already ? INDEX_NONE:E->Item->WeaponId;PendingWeaponInstance=Already ? FGuid():Id;return true;
 }
+bool UBBSBFieldActionComponent::ApplySavedEquipmentSelection(bool bSelectBunniar)
+{
+ CancelEquipmentSelection();
+ if(!bSelectBunniar && EquippedWeaponInstance.IsValid() && EquipmentWheelInstances.Contains(EquippedWeaponInstance) &&
+    (!bTutorialEquipmentGate || EquippedWeaponInstance==TutorialWeaponInstance))
+ {
+  const auto* Hunting=Character ? Character->FindComponentByClass<UBBSBHuntingComponent>():nullptr;
+  const auto* Entry=Hunting ? Hunting->FindOwnedEntry(EquippedWeaponInstance):nullptr;
+  if(Entry && Entry->Item && Entry->Item->EquipmentKind==EBBSBItemEquipmentKind::Weapon)
+   return SelectPrototypeWeapon(EBBSBPrototypeWeapon(Entry->Item->WeaponId));
+ }
+ return EquipFieldEquipment(BunniarEquipment,FName(TEXT("Bunniar")));
+}
+
 bool UBBSBFieldActionComponent::RequestEquipmentSlot(int32 Index)
 {
  if(bInventoryLoadoutManaged)return EquipmentWheelInstances.IsValidIndex(Index) ? RequestWeaponInstance(EquipmentWheelInstances[Index]):false;
@@ -126,20 +140,12 @@ bool UBBSBFieldActionComponent::CanCycleEquipmentWheel() const
 {
  const auto* Player=Cast<ABBSBCharacter>(Character);
  return Player && !bEquipmentInputBlocked && !bEquipmentWheelOpen && !Player->Combat->bDead &&
-    !Player->Hunting->bInventoryOpen && !Player->Interaction->bDialogueActive && !Player->Traversal->IsWireTraversalActive() && EquippedEquipmentId()>0;
+    !Player->Combat->bExternalRhythmGrab && !Player->Hunting->bInventoryOpen &&
+    !Player->Interaction->bDialogueActive && !Player->Traversal->IsWireTraversalActive();
 }
-void UBBSBFieldActionComponent::ResetEquipmentScrollBurst()
-{ LastEquipmentScrollAt=-1;EquipmentScrollDirection=0;bEquipmentScrollHalf=false; }
 bool UBBSBFieldActionComponent::ScrollEquipmentWheel(int32 Direction)
 {
- if(Direction==0 || !CanCycleEquipmentWheel()) { ResetEquipmentScrollBurst();return false; }
- const double Now=FPlatformTime::Seconds();const int32 Step=Direction>0 ? 1:-1;
- const bool First=LastEquipmentScrollAt<0 || Now-LastEquipmentScrollAt>=.35 || Step!=EquipmentScrollDirection;
- LastEquipmentScrollAt=Now;EquipmentScrollDirection=Step;
- if(First)bEquipmentScrollHalf=false;
- else if(!bEquipmentScrollHalf) { bEquipmentScrollHalf=true;return true; }
- else bEquipmentScrollHalf=false;
- const bool Accepted=CycleEquipmentWheel(Step);if(!Accepted)ResetEquipmentScrollBurst();return Accepted;
+ return CycleEquipmentWheel(Direction);
 }
 bool UBBSBFieldActionComponent::CycleEquipmentWheel(int32 Direction)
 {
@@ -153,15 +159,17 @@ bool UBBSBFieldActionComponent::CycleEquipmentWheel(int32 Direction)
   if(Pending) { Start=Index;break; }
   if(PendingEquipmentId==INDEX_NONE && IsWheelSlotEquipped(Index)) { Start=Index;break; }
  }
- if(Start==INDEX_NONE)Start=Direction>0 ? EquipmentWheelSlotCount-1:0;
+ const bool bStartingFromWeapon=Start!=INDEX_NONE;
+ if(!bStartingFromWeapon)Start=Direction>0 ? EquipmentWheelSlotCount-1:0;
  const int32 Step=Direction>0 ? 1:-1;
- for(int32 Offset=1;Offset<EquipmentWheelSlotCount;++Offset)
+ const int32 SlotsToCheck=EquipmentWheelSlotCount-(bStartingFromWeapon ? 1:0);
+ for(int32 Offset=1;Offset<=SlotsToCheck;++Offset)
  {
   const int32 Index=(Start+Step*Offset+EquipmentWheelSlotCount)%EquipmentWheelSlotCount;
-  if(WheelEquipmentId(Index)!=INDEX_NONE)
+  if(WheelEquipmentId(Index)>0)
   {
-   const int64 PreviousTravel=QueuedWheelTarget==Start ? QueuedWheelTravel:0;
-   if(!RequestEquipmentSlot(Index))return false;
+   const int64 PreviousTravel=bStartingFromWeapon && QueuedWheelTarget==Start ? QueuedWheelTravel:0;
+   if(!RequestEquipmentSlot(Index))continue;
    // Requests may coalesce while an action is busy, but the visible wheel must
    // retain every skipped slot and full revolution in the requested direction.
    QueuedWheelTravel=PreviousTravel+Step*Offset;QueuedWheelTarget=Index;QueuedWheelDirection=Step;
@@ -189,7 +197,7 @@ void UBBSBFieldActionComponent::EquipmentTabDown()
  if(const auto* P=Cast<ABBSBCharacter>(Character);P && P->Traversal && P->Traversal->IsWireTraversalActive())return;
  const auto* Combat=Character ? Character->FindComponentByClass<UBBSBCombatComponent>():nullptr;
  if(!Character || bEquipmentTabHeld || bEquipmentInputBlocked || (Combat && Combat->bDead))return;
- bEquipmentTabHeld=true;bEquipmentTabCancelled=false;ResetEquipmentScrollBurst();
+ bEquipmentTabHeld=true;bEquipmentTabCancelled=false;
  const int32 Intended=PendingEquipmentId!=INDEX_NONE ? PendingEquipmentId:EquippedEquipmentId();
  if(Intended==0)
  {
@@ -233,7 +241,7 @@ void UBBSBFieldActionComponent::CloseEquipmentWheel()
 
 void UBBSBFieldActionComponent::CancelEquipmentSelection()
 {
- ResetEquipmentScrollBurst();ResetQueuedWheelTravel();bEquipmentTabCancelled=true; bEquipmentTabHeld=false; PendingEquipmentId=INDEX_NONE;PendingWeaponInstance.Invalidate(); CloseEquipmentWheel();
+ ResetQueuedWheelTravel();bEquipmentTabCancelled=true; bEquipmentTabHeld=false; PendingEquipmentId=INDEX_NONE;PendingWeaponInstance.Invalidate(); CloseEquipmentWheel();
 }
 
 // Retained for existing Blueprint callers; the hold-to-open menu has been retired.
@@ -241,7 +249,6 @@ bool UBBSBFieldActionComponent::ConfirmEquipmentWheelClick() { return false; }
 
 void UBBSBFieldActionComponent::TickEquipmentSelection()
 {
- if(!CanCycleEquipmentWheel())ResetEquipmentScrollBurst();
  if(const auto* P=Cast<ABBSBCharacter>(Character);P && P->Traversal && P->Traversal->IsWireTraversalActive()) { bEquipmentTabHeld=false;bEquipmentTabCancelled=true;CloseEquipmentWheel();return; }
  EnsureBunniarEquipment();
  const auto* Combat=Character ? Character->FindComponentByClass<UBBSBCombatComponent>():nullptr;

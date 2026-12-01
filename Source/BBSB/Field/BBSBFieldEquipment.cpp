@@ -1,4 +1,5 @@
 #include "BBSBFieldActions.h"
+#include "Input/BBSBGamepad.h"
 #include "Hunting/BBSBHunting.h"
 #include "Hunting/BBSBLootPickup.h"
 #include "Combat/BBSBCombat.h"
@@ -204,14 +205,13 @@ void UBBSBFieldActionComponent::IgnoreInkProjectiles(FCollisionQueryParams& Quer
 {
  if(!GetWorld()) return;
  for(TActorIterator<ABBSBInkProjectile> It(GetWorld());It;++It) Query.AddIgnoredActor(*It);
- if(InteractionEquipment()!=BunniarEquipment)
-  if(const auto* Hunting=Character ? Character->FindComponentByClass<UBBSBHuntingComponent>():nullptr)Hunting->IgnoreLoot(Query);
+
 }
 
 bool UBBSBFieldActionComponent::IsEquipmentTarget(AActor* Actor) const
 {
  if(!IsValid(Actor) || Actor->IsA<ABBSBInkProjectile>() || Actor->ActorHasTag(TEXT("BBSBIgnoreAim"))) return false;
- if(const auto* Object=Cast<ABBSBCarryObject>(Actor);Object && Object->bBroken) return false;
+ if(const auto* Object=FBBSBCarryMotion::Find(Actor);Object && Object->IsBroken()) return false;
  if(InteractionEquipment())
  {
   const auto* Enemy=Cast<ABBSBInkEnemy>(Actor);
@@ -226,7 +226,7 @@ bool UBBSBFieldActionComponent::CursorAimRay(FVector& Origin,FVector& Direction)
  auto* PC=Character ? Cast<APlayerController>(Character->GetController()):nullptr;
  if(!PC || !PC->IsLocalController() || !GetWorld()) return false;
  FRotator View;PC->GetPlayerViewPoint(Origin,View);Direction=View.Vector();
- if(PC->bShowMouseCursor && PC->DeprojectMousePositionToWorld(Origin,Direction)) { Direction.Normalize();return true; }
+ if(BBSBGamepad::UsesMouseAim(PC) && PC->DeprojectMousePositionToWorld(Origin,Direction)) { Direction.Normalize();return true; }
  int32 Width=0,Height=0;PC->GetViewportSize(Width,Height);
  if(Width>0 && Height>0)PC->DeprojectScreenPositionToWorld(Width*.5f,Height*.5f,Origin,Direction);
  Direction.Normalize();return true;
@@ -281,14 +281,15 @@ bool UBBSBFieldActionComponent::ResolveEquipmentAim(FVector& Point,FHitResult& H
  FHitResult VisibleCarryHit;bool HasVisibleCarry=false;
  if(InteractionEquipment()==BunniarEquipment)
  {
-  TArray<ABBSBCarryObject*> RenderedCarry;
-  for(TActorIterator<ABBSBCarryObject> It(GetWorld());It;++It)
-  {
-   auto* Carry=*It;if(Carry->bCarried || Carry->bBroken || !Carry->Body || !Carry->Body->IsQueryCollisionEnabled())continue;
-   // All carry selection uses its rendered contact surface. A singer's hidden
-   // physics cube must never compete with its actual round visible body.
-   Q.AddIgnoredActor(Carry);if(IsAimPointDepthAllowed(Carry->GetActorLocation()))RenderedCarry.Add(Carry);
-  }
+  TArray<FBBSBCarryMotion*,TInlineAllocator<24>> RenderedCarry;
+  if(const auto* Interaction=Character->FindComponentByClass<UBBSBInteractionComponent>())
+   for(const auto& Weak:Interaction->GetInteractionCandidates())
+   {
+    auto* Actor=Weak.Get();auto* Carry=FBBSBCarryMotion::Find(Actor);
+    if(!Carry || Carry->IsCarried() || Carry->IsBroken() || !Carry->PhysicsBody()->IsQueryCollisionEnabled())continue;
+    Q.AddIgnoredActor(Actor);
+    if(IsAimPointDepthAllowed(Actor->GetActorLocation()))RenderedCarry.Add(Carry);
+   }
   const FVector End=Origin+Direction*FMath::Max(2500.f,RayDistance);
   for(auto* Carry:RenderedCarry)
   {
@@ -304,7 +305,7 @@ bool UBBSBFieldActionComponent::ResolveEquipmentAim(FVector& Point,FHitResult& H
  {
   if(!GetWorld()->LineTraceSingleByChannel(CameraHit,Origin,Origin+Direction*FMath::Max(2500.f,RayDistance),ECC_Visibility,Q) || !CameraHit.GetComponent())break;
   auto* Target=CameraHit.GetActor();
-  const bool HasTargetOrigin=Target && !Target->ActorHasTag(TEXT("BBSBPhysicalInteraction")) && (BBSBBunniarSurface::Resolve(Target) || Target->IsA<APawn>() || Target->IsA<ABBSBLootPickup>() || Target->IsA<ABBSBBreakableProp>() || Target->ActorHasTag(TEXT("BBSBAttackable")));
+  const bool HasTargetOrigin=Target && !Target->ActorHasTag(TEXT("BBSBPhysicalInteraction")) && (BBSBBunniarSurface::Resolve(Target) || Target->IsA<APawn>() || Target->IsA<ABBSBBreakableProp>() || Target->ActorHasTag(TEXT("BBSBAttackable")));
   // A near-camera target can overlap the clipped ray start with a large capsule.
   // Ignore the whole target in that case so it cannot hide a valid target ahead.
   if(HasTargetOrigin && !IsAimPointDepthAllowed(Target->GetActorLocation())) { Q.AddIgnoredActor(Target);continue; }

@@ -18,6 +18,12 @@ class ABBSBPlayerController : public APlayerController
 {
 	GENERATED_BODY()
 	
+public:
+ virtual bool InputKey(const FInputKeyEventArgs& Params) override;
+ void NoteInputDevice(const FKey& Key);
+ bool HasInputDevice() const { return bInputDeviceKnown; }
+ bool IsUsingGamepad() const { return bUsingGamepad; }
+
 protected:
 
 	/** Input Mapping Contexts */
@@ -48,5 +54,9 @@ protected:
 
 	/** Returns true if the player should use UMG touch controls */
 	bool ShouldUseTouchControls() const;
+
+private:
+ bool bInputDeviceKnown = false;
+ bool bUsingGamepad = false;
 
 };

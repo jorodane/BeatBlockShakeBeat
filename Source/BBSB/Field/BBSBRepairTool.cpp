@@ -48,7 +48,7 @@ bool UBBSBRepairToolComponent::Gesture(EBBSBFieldGesture G,int32 Channel,bool In
  const double Now=GetWorld()->GetTimeSeconds();
  if(Channel==1)
  {
-  if(G==EBBSBFieldGesture::Beat && Initial) { bBoardPlaced=true;BoardHits=0;LastBoardBeat=-100;BoardEpoch=Now+BoardBeatSeconds;Target=Aim();Feedback=TEXT("판 고정 · 빛이 모일 때 좌클릭, 최대 3회");return true; }
+  if(G==EBBSBFieldGesture::Beat && Initial) { bBoardPlaced=true;BoardHits=0;LastBoardBeat=-100;BoardEpoch=Now+BoardBeatSeconds;Target=Aim();Feedback=TEXT("판 고정 · 빛이 모일 때 최대 세 번 타격");return true; }
   return false;
  }
  if(G!=EBBSBFieldGesture::Beat || !Initial || Now<ReadyAt)return false;

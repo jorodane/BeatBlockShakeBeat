@@ -11,20 +11,8 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 
-bool ABBSBCarryObject::CanBeCarriedBy(const ACharacter* Player) const
-{
- if(!Player || bBroken || !Body)return false;
- if(const auto* Base=Cast<UPrimitiveComponent>(Player->GetMovementBaseObject());Base && Base->GetOwner()==this)return false;
- const auto* Capsule=Player->GetCapsuleComponent();if(!Capsule)return false;
- // A tiny shrink allows normal resting side contact, without accepting a pawn
- // embedded in the prop. This geometric test ignores the temporary Pawn response.
- if(Body->OverlapComponent(Capsule->GetComponentLocation(),Capsule->GetComponentQuat(),Capsule->GetCollisionShape(-1.f)))return false;
- const FVector Feet=Capsule->GetComponentLocation()-FVector::UpVector*Capsule->GetScaledCapsuleHalfHeight();
- const FBox Bounds=Body->Bounds.GetBox();
- const float Margin=Capsule->GetScaledCapsuleRadius()*.55f;
- return !(Feet.Z>=Bounds.Max.Z-4.f && Feet.Z<=Bounds.Max.Z+8.f &&
-  Feet.X>Bounds.Min.X-Margin && Feet.X<Bounds.Max.X+Margin && Feet.Y>Bounds.Min.Y-Margin && Feet.Y<Bounds.Max.Y+Margin);
-}
+bool ABBSBCarryObject::CanBeCarriedBy(const ACharacter* Player) const { return CarryMotion->CanBeCarriedBy(Player); }
+FText ABBSBCarryObject::CarryUnavailableReason(const ACharacter* Player) const { return CarryMotion->CarryUnavailableReason(Player); }
 bool ABBSBCarryObject::IsPuzzleRecoveryEnabled() const
 { return bEnablePuzzleRecovery && (bRecoverIfLost || ActorHasTag(TEXT("BBSBStepCrate"))); }
 void ABBSBCarryObject::InitializeCarrySafety()
@@ -82,7 +70,7 @@ bool ABBSBCarryObject::PuzzleVisibleToPlayer(const ABBSBCharacter* Player) const
 }
 bool ABBSBCarryObject::TryRecoverPuzzleObject()
 {
- if(!IsPuzzleRecoveryEnabled() || bCarried || AttachedBuddy.IsValid())return false;
+ if(!IsPuzzleRecoveryEnabled() || bCarried || CarryMotion->HasCarryAttachment())return false;
  // Never materialise a returned crate in the player or in another solid prop.
  FTransform Goal;bool Found=false;
  for(const FTransform& Anchor:{PuzzleRecoveryAnchor,Home})
@@ -90,16 +78,16 @@ bool ABBSBCarryObject::TryRecoverPuzzleObject()
   if(PuzzlePlacementClear(Anchor,true) && PuzzleHasApproach(Anchor)) { Goal=Anchor;Found=true;break; }
  }
  if(!Found)return false;
- Body->SetSimulatePhysics(false);ReleaseCarryBindings();SetActorTransform(Goal,false,nullptr,ETeleportType::TeleportPhysics);
+ Body->SetSimulatePhysics(false);CarryMotion->EndPlay();SetActorTransform(Goal,false,nullptr,ETeleportType::TeleportPhysics);
  bBroken=bCarried=bManipulating=bCarryBlocked=false;Health=MaximumHealth;BlockedTravel=0;PuzzleLostSeconds=0;
  Body->SetVisibility(true);Body->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);SetActorHiddenInGame(false);SetActorEnableCollision(true);
  Body->SetCollisionResponseToChannel(ECC_Pawn,NormalPawnResponse);Body->SetCollisionResponseToChannel(ECC_Camera,NormalCameraResponse);PawnIgnoreUntil=-1;
- Motion.Reset();Contacts.Reset();CarryVelocity=LastThrowVelocity=PrePhysicsVelocity=FVector::ZeroVector;
+ CarryMotion->ClearMotion();Contacts.Reset();CarryVelocity=LastThrowVelocity=PrePhysicsVelocity=FVector::ZeroVector;
  PuzzleRecoveryAnchor=Goal;++PuzzleRecoveryCount;return true;
 }
 void ABBSBCarryObject::TickCarrySafety(float,const ABBSBCharacter* Player)
 {
- if(!IsPuzzleRecoveryEnabled() || bCarried || AttachedBuddy.IsValid()) { PuzzleLostSeconds=0;return; }
+ if(!IsPuzzleRecoveryEnabled() || bCarried || CarryMotion->HasCarryAttachment()) { PuzzleLostSeconds=0;return; }
  const double Now=GetWorld()->GetTimeSeconds();if(Now<NextRecoveryCheck)return;
  const float Elapsed=LastRecoveryCheck>0 ? float(FMath::Min(1.,Now-LastRecoveryCheck)):0.f;
  LastRecoveryCheck=Now;NextRecoveryCheck=Now+.4;
@@ -193,7 +181,7 @@ void ABBSBCarryObject::PrepareStepCrateSimulation()
 
 void ABBSBCarryObject::TickStepCratePhysics(float DT,const ABBSBCharacter*)
 {
- if(!ActorHasTag(TEXT("BBSBStepCrate")) || AttachedBuddy.IsValid())return;
+ if(!ActorHasTag(TEXT("BBSBStepCrate")) || CarryMotion->HasCarryAttachment())return;
  if(!Body->IsSimulatingPhysics())
  {
   const double Now=GetWorld()->GetTimeSeconds();if(Now<NextStepSupportCheck)return;NextStepSupportCheck=Now+.15;

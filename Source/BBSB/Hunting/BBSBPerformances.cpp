@@ -1,6 +1,8 @@
 #include "HAL/PlatformTime.h"
 #include "UI/BBSBPaperTheme.h"
 #include "Hunting/BBSBEquipmentGrowth.h"
+#include "UI/BBSBInputGlyph.h"
+#include "Input/BBSBGamepad.h"
 #include "Hunting/BBSBHunting.h"
 #include "Hunting/BBSBItemIcon.h"
 #include "Hunting/BBSBHUDTypography.h"
@@ -297,7 +299,7 @@ void UBBSBEquipmentGrowthComponent::DrawGrowthHUD(AHUD* HUD,UCanvas* Canvas) con
  BBSBItemIcon::DrawCanvas(HUD,Canvas,nullptr,TEXT("Concerto"),Centre+FVector2D(0,Ready ? 0:-10*S),(Ready ? 21:13)*S,1,S,Ready ? Gold:Paper);
  if(!Ready)Text(FString::Printf(TEXT("%d%%"),bConcertoActive ? FMath::CeilToInt(Value*100):FMath::FloorToInt(Value*100)),Centre+FVector2D(0,14*S),1.05f,Paper);
  const FVector2D KeyAt=Centre-FVector2D(0,R);
- HUD->DrawRect(Ink,KeyAt.X-17*S,KeyAt.Y-9*S,34*S,18*S);Text(TEXT("[Q]"),KeyAt,.85f,Ready ? Gold:Paper*.75f);
+ BBSBInputGlyph::DrawAction(HUD,KeyAt,EKeys::Q,BBSBGamepad::Concerto,24*S,.8f*S,Ready ? 1.f : .65f);
  FGuid Main=bConcertoActive ? ConcertoMainWeapon:Player->FieldActions->EquippedWeaponInstance;
  if(!Player->FieldActions->EquipmentWheelInstances.Contains(Main))Main=Player->FieldActions->LastCombatWeaponInstance;
  const auto Weapon=WeaponSnapshot(Main);

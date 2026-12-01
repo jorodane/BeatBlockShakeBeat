@@ -1,7 +1,10 @@
 #include "UI/BBSBPaperTheme.h"
+#include "Input/BBSBGamepad.h"
+#include "UI/BBSBInputGlyph.h"
 #include "Stage01/BBSBStage01.h"
 #include "BBSBCharacter.h"
 #include "Field/BBSBRepairTool.h"
+#include "Interaction/BBSBLootChest.h"
 #include "Hunting/BBSBHUDTypography.h"
 #include "Hunting/BBSBHunting.h"
 #include "Character/BBSBWorldMap.h"
@@ -20,7 +23,13 @@ FString ABBSBStage01Director::Objective() const
  case EBBSBStage01Phase::FindTools:return TEXT("도구 회수 · 상자와 사다리를 이용해 절벽 위 압수 보관소 찾기");
  case EBBSBStage01Phase::ReturnToMerchant:return TEXT("나무 판과 고무 망치 회수 · 6호차 상인에게 돌아가기");
  case EBBSBStage01Phase::ShopBattle:return TEXT("6호차 · 함께 쏘는 조준탄을 피하며 버니아들을 진정시키기");
- case EBBSBStage01Phase::Cargo:return TEXT("5호차 · 전원 버튼 → 고정 레버 → 화물 발판 → 트랩도어");
+ case EBBSBStage01Phase::Cargo:
+  if (!HasCompletedObjective(EBBSBStage01Node::CargoButton)) return TEXT("5호차 · 화물 전원 버튼을 찾아 켜기");
+  if (!HasCompletedObjective(EBBSBStage01Node::CargoLever)) return TEXT("5호차 · 고정 레버에 버니아를 붙여 아래로 당기기");
+  if (!HasCompletedObjective(EBBSBStage01Node::CargoLift) && !HasCompletedObjective(EBBSBStage01Node::Trapdoor))
+   return TEXT("5호차 · 승강 발판 위에서 장치 작동시키기");
+  if (!HasCompletedObjective(EBBSBStage01Node::Trapdoor)) return TEXT("5호차 · 위쪽 트랩도어에 버니아를 붙여 옆으로 밀기");
+  return TEXT("5호차 · 열린 트랩도어로 지붕에 올라가기");
  case EBBSBStage01Phase::Rooftops:return TEXT("지붕 우회 · 4호차 지붕을 건너 3호차 열린 천장으로 내려가기");
  case EBBSBStage01Phase::Trio:return TEXT("3호차 · 세 줄 탄막의 빈틈으로 이동하며 트리오 진정시키기");
  case EBBSBStage01Phase::Restock:return TEXT("2호차 · 예술단 상인에게 말 걸고 보상·보급 사용법 알아보기");
@@ -34,7 +43,12 @@ FString ABBSBStage01Director::Objective() const
 }
 FVector ABBSBStage01Director::ObjectivePoint() const
 {
- auto Node=[&](EBBSBStage01Node Kind) { auto* D=FindNode(Kind);return D ? D->GetActorLocation():GetActorLocation(); };
+ auto Node=[&](EBBSBStage01Node Kind)
+ {
+  const auto* D=FindNode(Kind);
+  if(!D)return GetActorLocation();
+  return D->UsesLootChest() ? D->LootChest->GetActorLocation():D->GetActorLocation();
+ };
  switch(Phase)
  {
  case EBBSBStage01Phase::Opening:return Node(EBBSBStage01Node::CabinDoor);
@@ -43,8 +57,10 @@ FVector ABBSBStage01Director::ObjectivePoint() const
   return Node(EBBSBStage01Node::ToolCache);
  case EBBSBStage01Phase::ShopBattle:for(ABBSBStage01Singer* S:Singers)if(S && S->Voice==EBBSBStage01Voice::Utility && !S->bDefeated)return S->GetActorLocation();break;
  case EBBSBStage01Phase::Cargo:
-  if(!Solved.Contains(TEXT("CargoPower")))return Node(EBBSBStage01Node::CargoButton);
-  if(!Solved.Contains(TEXT("CargoWinch")))return Node(EBBSBStage01Node::CargoLever);
+  if (!HasCompletedObjective(EBBSBStage01Node::CargoButton)) return Node(EBBSBStage01Node::CargoButton);
+  if (!HasCompletedObjective(EBBSBStage01Node::CargoLever)) return Node(EBBSBStage01Node::CargoLever);
+  if (!HasCompletedObjective(EBBSBStage01Node::CargoLift) && !HasCompletedObjective(EBBSBStage01Node::Trapdoor))
+   return Node(EBBSBStage01Node::CargoLift);
   return Node(EBBSBStage01Node::Trapdoor);
  case EBBSBStage01Phase::Rooftops:return WorldTrioEntry();
  case EBBSBStage01Phase::Trio:return WorldTrioCenter();
@@ -76,7 +92,11 @@ void ABBSBStage01HUD::DrawHUD()
   TArray<FString> Paragraphs,Lines;D->Caption.ParseIntoArrayLines(Paragraphs);for(const FString& P:Paragraphs)for(int32 Start=0;Start<P.Len();Start+=38)Lines.Add(P.Mid(Start,38));
   PaperPanel(X,Y,720*S,(24+24*Lines.Num())*S);for(int32 I=0;I<Lines.Num();++I)Text(Lines[I],Ink,X+18*S,Y+(10+24*I)*S,17*S);
  }
- if(D->Phase>=EBBSBStage01Phase::Restock)Text(FString::Printf(TEXT("[R] 회복 차  %d / 3"),D->Tea),Mint,24*S,H-90*S,16*S);
+ if(D->Phase>=EBBSBStage01Phase::Restock && !D->bGrabActive)
+ {
+  BBSBInputGlyph::DrawAction(this,FVector2D(35*S,H-80*S),EKeys::R,BBSBGamepad::Tea,25*S,.8f*S);
+  Text(FString::Printf(TEXT("회복 차  %d / 3"),D->Tea),Mint,53*S,H-90*S,16*S);
+ }
  if(Player->RepairTool && Player->RepairTool->IsRepairToolEquipped())
  {
   const float X=W*.5f,Y=H*.58f;
@@ -89,7 +109,11 @@ void ABBSBStage01HUD::DrawHUD()
  if(D->bGrabActive)
  {
   const float X=W*.5f,Y=H*.48f,Spacing=78*S;PaperPanel(X-350*S,Y-75*S,700*S,150*S);
-  Text(TEXT("방향 리듬 패링  ·  W ↑   A ←   S ↓   D →"),Ink,X-230*S,Y-58*S,17*S);
+  Text(TEXT("방향 리듬 패링"),Ink,X-230*S,Y-58*S,17*S);
+  const FKey Keyboard[] = {EKeys::W,EKeys::A,EKeys::S,EKeys::D};
+  const FKey Pad[] = {EKeys::Gamepad_DPad_Up,EKeys::Gamepad_DPad_Left,EKeys::Gamepad_DPad_Down,EKeys::Gamepad_DPad_Right};
+  for (int32 Index=0; Index<UE_ARRAY_COUNT(Pad); ++Index)
+   BBSBInputGlyph::DrawAction(this,FVector2D(X+(-34+38*Index)*S,Y-48*S),Keyboard[Index],Pad[Index],26*S,.9f*S);
   for(int32 I=0;I<8;++I)
   {
    const uint8 Mask=D->GrabMask(I);if(!Mask)break;

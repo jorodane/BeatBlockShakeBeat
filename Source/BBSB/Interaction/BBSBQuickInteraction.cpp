@@ -1,10 +1,11 @@
 #include "Interaction/BBSBInteraction.h"
+#include "Input/BBSBGamepad.h"
 #include "Interaction/BBSBInteractionDoor.h"
 #include "Interaction/BBSBClimbable.h"
 #include "Interaction/BBSBInteractable.h"
 #include "BBSBCharacter.h"
 #include "Field/BBSBFieldActions.h"
-#include "Hunting/BBSBLootPickup.h"
+#include "Hunting/BBSBFieldLoot.h"
 #include "Hunting/BBSBItem.h"
 #include "Hunting/BBSBHunting.h"
 #include "Hunting/BBSBEquipmentGrowth.h"
@@ -22,25 +23,24 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/HUD.h"
 #include "UI/BBSBPaperTheme.h"
+#include "UI/BBSBInputGlyph.h"
 
 void UBBSBInteractionComponent::RegisterInteractionCandidate(AActor* Actor)
 {
  if (!IsValid(Actor)) return;
- if (BBSBBunniarSurface::Resolve(Actor) || Actor->IsA<ABBSBLootPickup>()) InteractionCandidates.Add(Actor);
+ if (BBSBBunniarSurface::Resolve(Actor)) InteractionCandidates.Add(Actor);
  if (auto* Climbable = Actor->FindComponentByClass<UBBSBClimbable>()) ClimbableCandidates.Add(Climbable);
 }
 bool UBBSBInteractionComponent::IsQuickInteractable(AActor* A) const
 {
  if(!IsValid(A) || A==GetOwner() || A->IsHidden() || A->ActorHasTag(TEXT("BBSBIgnoreQuickInteraction")))return false;
- if(const auto* L=Cast<ABBSBLootPickup>(A))return L->IsAvailable() && !L->Item->IsFieldResource();
- if(const auto* O=Cast<ABBSBCarryObject>(A);O && O->bBroken)return false;
+ if(const auto* O=FBBSBCarryMotion::Find(A);O && O->IsBroken())return false;
  return BBSBBunniarSurface::Resolve(A)!=nullptr;
 }
 FText UBBSBInteractionComponent::QuickInteractionName(AActor* A) const
 {
  if(!IsQuickInteractable(A))return FText();
  if (const auto* Interaction = UBBSBInteractable::Find(BBSBBunniarSurface::Resolve(A)); Interaction && !Interaction->DisplayName.IsEmpty()) return Interaction->DisplayName;
- if(const auto* L=Cast<ABBSBLootPickup>(A))return L->Item->DisplayName;
  if(const auto* N=Cast<ABBSBInteractionNPC>(A))return N->DisplayName;
  if(const auto* P=Cast<ABBSBRespawnPoint>(A))return P->PointName;
  if(const auto* D=Cast<ABBSBInteractionDoor>(A))return D->DoorName;
@@ -51,23 +51,23 @@ FText UBBSBInteractionComponent::QuickInteractionName(AActor* A) const
   if(const auto* D=Cast<ABBSBBunniarDevice>(Handler))return FText::FromString(D->DeviceLabel);
  }
  if(A->IsA<ABBSBStage01CarrySinger>())return FText::FromString(TEXT("버니아"));
- if(A->IsA<ABBSBCarryObject>())return FText::FromString(TEXT("상자"));
+ if(FBBSBCarryMotion::Find(A))return FText::FromString(TEXT("상자"));
  return FText::FromString(TEXT("사물"));
 }
 FText UBBSBInteractionComponent::QuickInteractionText(AActor* A) const
 {
  if(!IsQuickInteractable(A))return FText();
+ const bool bCarry = FBBSBCarryMotion::Find(A)!=nullptr;
  if (const auto* Interaction = UBBSBInteractable::Find(BBSBBunniarSurface::Resolve(A)))
  {
-  if (!Interaction->CanStartInteraction(Player)) return Interaction->UnavailableText;
+  if (!bCarry && !Interaction->CanStartInteraction(Player)) return Interaction->UnavailableText;
   const auto Prompt = Interaction->GetPrompt();
   if (!Prompt.ActionText.IsEmpty()) return Prompt.ActionText;
  }
- if(A->IsA<ABBSBLootPickup>())return FText::FromString(TEXT("줍기"));
  if(A->IsA<ABBSBInteractionNPC>())return FText::FromString(TEXT("대화하기"));
  if(A->IsA<ABBSBRespawnPoint>())return FText::FromString(TEXT("쉬기"));
  if(const auto* D=Cast<ABBSBInteractionDoor>(A))return FText::FromString(D->bOpen ? TEXT("닫기"):TEXT("열기"));
- if(const auto* Prop=Cast<ABBSBCarryObject>(A))return FText::FromString(Prop->CanBeCarriedBy(Player) ? TEXT("옮기기"):TEXT("조금 떨어져서 옮기기"));
+ if (bCarry) return NSLOCTEXT("BBSBInteraction", "CarryAction", "옮기기");
  if(const auto* D=Cast<ABBSBStage01Device>(BBSBBunniarSurface::Resolve(A)))
  {
   switch(D->Kind)
@@ -88,8 +88,15 @@ FText UBBSBInteractionComponent::QuickInteractionText(AActor* A) const
 }
 bool UBBSBInteractionComponent::FindQuickInteraction(FHitResult& Out) const
 {
+ return FindQuickInteractionTarget(Out,nullptr);
+}
+
+bool UBBSBInteractionComponent::FindQuickInteractionTarget(FHitResult& Out,int32* OutLootId) const
+{
+ if(OutLootId)*OutLootId=INDEX_NONE;
  Out=FHitResult();if(!Player || !Player->FieldActions || bDialogueActive || Player->Combat->bDead || Player->FieldActions->bEquipmentInputBlocked || Player->FieldActions->bEquipmentWheelOpen)return false;
  const auto* Actions=Player->FieldActions.Get();const bool Locked=Player->Combat->HasTargetLock();
+ const auto* FieldLoot=OutLootId ? UBBSBFieldLootSubsystem::Get(this):nullptr;
  auto DepthAllowed=[&](AActor* Target)
  { return Target && (Target->ActorHasTag(TEXT("BBSBPhysicalInteraction")) || Actions->IsAimPointDepthAllowed(Target->GetActorLocation())); };
  auto Reachable=[&](const FHitResult& Contact)
@@ -109,6 +116,13 @@ bool UBBSBInteractionComponent::FindQuickInteraction(FHitResult& Out) const
   if(Camera)for(const auto& Weak:InteractionCandidates)if(auto* Target=Weak.Get();Target && !DepthAllowed(Target))Query.AddIgnoredActor(Target);
   if(Camera)
   {
+   if(FieldLoot)
+   {
+    float Score=MAX_flt;
+    FVector Point;
+    const int32 Loot=FieldLoot->FindPickup(Origin,Direction,TraceOrigin,Player->GetActorLocation()+FVector(0,0,10),Range,0.f,0.f,true,Query,Score,Point);
+    if(Loot!=INDEX_NONE) { *OutLootId=Loot;return true; }
+   }
    FHitResult Direct;
    if(GetWorld()->LineTraceSingleByChannel(Direct,TraceOrigin,Origin+Direction*(Range+1500),ECC_Visibility,Query) && IsQuickInteractable(Direct.GetActor()) &&
       DepthAllowed(Direct.GetActor()) && Actions->IsAimPointDepthAllowed(Direct.ImpactPoint) && FVector::DistSquared(Player->GetActorLocation(),Direct.ImpactPoint)<=FMath::Square(Range) && Reachable(Direct))
@@ -156,6 +170,13 @@ bool UBBSBInteractionComponent::FindQuickInteraction(FHitResult& Out) const
     }
    }
   }
+  if(FieldLoot)
+  {
+   FVector Point;
+   const int32 Loot=FieldLoot->FindPickup(Origin,Direction,TraceOrigin,Player->GetActorLocation()+FVector(0,0,10),
+    Range,Degrees,Camera ? QuickAimRadius:MAX_flt,Camera,Query,Best,Point);
+   if(Loot!=INDEX_NONE) { *OutLootId=Loot;Result=FHitResult();return true; }
+  }
   return Result.GetActor()!=nullptr;
  };
  if(!Locked)
@@ -177,22 +198,43 @@ void UBBSBInteractionComponent::UpdateQuickInteraction()
  for (auto It = ClimbableCandidates.CreateIterator(); It; ++It) if (!It->IsValid()) It.RemoveCurrent();
 
  FHitResult Hit;
- QuickFocusActor = FindQuickInteraction(Hit) ? Hit.GetActor() : nullptr;
+ QuickFocusActor = FindQuickInteractionTarget(Hit,&QuickFocusLootId) ? Hit.GetActor() : nullptr;
  QuickFocusText = QuickInteractionText(QuickFocusActor);
  QuickFocusName = QuickInteractionName(QuickFocusActor);
  const auto* Handler = BBSBBunniarSurface::Resolve(QuickFocusActor);
  const auto* Interaction = UBBSBInteractable::Find(Handler);
- bQuickFocusAvailable = QuickFocusActor && (!Interaction || Interaction->CanStartInteraction(Player));
+ const auto* Carry = FBBSBCarryMotion::Find(QuickFocusActor);
+ bQuickFocusAvailable = QuickFocusActor &&
+  (Interaction ? Interaction->CanStartInteraction(Player) : (!Carry || Carry->CanBeCarriedBy(Player)));
+ QuickFocusUnavailableReason = FText::GetEmpty();
+ if (Carry && !bQuickFocusAvailable)
+ {
+  QuickFocusUnavailableReason = Carry->CarryUnavailableReason(Player);
+  if (QuickFocusUnavailableReason.IsEmpty())
+   QuickFocusUnavailableReason = NSLOCTEXT("BBSBInteraction", "CarryRequiredConditions", "아직 옮길 수 있는 조건을 충족하지 않았습니다.");
+ }
  QuickFocusIcon = Interaction ? Interaction->GetPrompt().Icon : nullptr;
+ if(QuickFocusLootId!=INDEX_NONE)
+ {
+  const auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this);
+  if(const auto* Loot=FieldLoot ? FieldLoot->Find(QuickFocusLootId):nullptr;Loot && Loot->IsAvailable())
+  {
+   QuickFocusText=NSLOCTEXT("BBSBInteraction","PickUp","줍기");
+   QuickFocusName=Loot->Entry.Item->DisplayName;
+   bQuickFocusAvailable=true;
+   if(const auto* Catalog=UBBSBInteractTypes::DefaultCatalog())
+    if(const auto* Prompt=Catalog->Types.Find(TEXT("Pickup")))QuickFocusIcon=Prompt->Icon;
+  }
+  return;
+ }
  if (!QuickFocusActor || QuickFocusIcon) return;
 
  const auto* Catalog = UBBSBInteractTypes::DefaultCatalog();
  if (!Catalog) return;
  FName Type = TEXT("Use");
  if (QuickFocusActor->IsA<ABBSBInteractionNPC>()) Type = TEXT("Talk");
- else if (QuickFocusActor->IsA<ABBSBLootPickup>()) Type = TEXT("Pickup");
  else if (QuickFocusActor->IsA<ABBSBRespawnPoint>()) Type = TEXT("Rest");
- else if (QuickFocusActor->IsA<ABBSBCarryObject>()) Type = TEXT("Grab");
+ else if (Carry) Type = TEXT("Grab");
  else if (QuickFocusActor->IsA<ABBSBInteractionDoor>()) Type = TEXT("Switch");
  else if (const auto* Device = Cast<ABBSBStage01Device>(Handler))
  {
@@ -201,8 +243,8 @@ void UBBSBInteractionComponent::UpdateQuickInteraction()
    case EBBSBStage01Node::CabinDoor:
    case EBBSBStage01Node::CargoLever:
    case EBBSBStage01Node::LightLever:
-   case EBBSBStage01Node::Trapdoor:
    case EBBSBStage01Node::ReadyGate: Type = TEXT("Drag"); break;
+   case EBBSBStage01Node::Trapdoor:
    case EBBSBStage01Node::LowerLadder: Type = Device->bSolved ? TEXT("Climb") : TEXT("Drag"); break;
    case EBBSBStage01Node::ClimbLadder: Type = TEXT("Climb"); break;
    default: break;
@@ -213,24 +255,25 @@ void UBBSBInteractionComponent::UpdateQuickInteraction()
  if (Entry) QuickFocusIcon = Entry->Icon;
 }
 
-bool UBBSBInteractionComponent::CanUsePrimaryOnQuickFocus() const
+namespace
+{
+bool HasPrimaryQuickFocusBinding(const ABBSBCharacter* Player, AActor* FocusActor, bool bDialogueActive)
 {
  const auto* Actions = Player ? Player->FieldActions.Get() : nullptr;
- if (!Actions || !bQuickFocusAvailable || !IsValid(QuickFocusActor) || bDialogueActive ||
+ if (!Actions || !IsValid(FocusActor) || bDialogueActive ||
      Actions->bEquipmentInputBlocked || Actions->bEquipmentWheelOpen || Actions->IsGestureCaptured() ||
      Player->Hunting->bInventoryOpen) return false;
 
- // This is the hit already used by the reticle, including the exact cursor ray and reach.
- // F's assisted search can select a nearby actor that primary click never hit.
+ // F can target a nearby object that the primary input's cursor ray did not hit.
  auto* AimedActor = Actions->AimPresentationActor.Get();
  if (!IsValid(AimedActor)) return false;
- auto* Handler = BBSBBunniarSurface::Resolve(QuickFocusActor);
- if (AimedActor != QuickFocusActor && (!Handler || BBSBBunniarSurface::Resolve(AimedActor) != Handler)) return false;
+ auto* Handler = BBSBBunniarSurface::Resolve(FocusActor);
+ if (AimedActor != FocusActor && (!Handler || BBSBBunniarSurface::Resolve(AimedActor) != Handler)) return false;
 
  // PrimaryDown handles a directly aimed checkpoint before equipment input.
  if (const auto* Point = Cast<ABBSBRespawnPoint>(AimedActor))
  {
-  return Point->bTravelAvailable && !Player->Respawn->IsSequenceActive() &&
+  return !Player->Respawn->IsSequenceActive() &&
          FVector::DistSquared(Player->GetActorLocation(), Point->GetActorLocation()) <= FMath::Square(Point->ActivationRange);
  }
 
@@ -247,36 +290,84 @@ bool UBBSBInteractionComponent::CanUsePrimaryOnQuickFocus() const
   if (Device->Kind == EBBSBStage01Node::ClimbLadder ||
       (Device->Kind == EBBSBStage01Node::LowerLadder && Device->bSolved)) return false;
  }
- const auto* Carry = Cast<ABBSBCarryObject>(AimedActor);
+ return true;
+}
+}
+
+bool UBBSBInteractionComponent::CanUsePrimaryOnQuickFocus() const
+{
+ if(QuickFocusLootId!=INDEX_NONE)
+  return bQuickFocusAvailable && !bDialogueActive && Player && Player->Hunting->CanAimAtLoot(QuickFocusLootId);
+ if (!bQuickFocusAvailable || !HasPrimaryQuickFocusBinding(Player, QuickFocusActor, bDialogueActive)) return false;
+
+ const auto* AimedActor = Player->FieldActions->AimPresentationActor.Get();
+ if (const auto* Point = Cast<ABBSBRespawnPoint>(AimedActor)) return Point->bTravelAvailable;
+ const auto* Carry = FBBSBCarryMotion::Find(AimedActor);
  return !Carry || Carry->CanBeCarriedBy(Player);
 }
 
 void UBBSBInteractionComponent::DrawQuickInteraction(AHUD* HUD, UCanvas* Canvas) const
 {
- if (!HUD || !Canvas || !Player || !QuickFocusActor || QuickFocusText.IsEmpty() ||
+ if (!HUD || !Canvas || !Player || (!QuickFocusActor && QuickFocusLootId==INDEX_NONE) || QuickFocusText.IsEmpty() ||
      Player->Hunting->bInventoryOpen || bDialogueActive || Player->FieldActions->IsGestureCaptured()) return;
 
  const float Scale = FMath::Clamp(Canvas->SizeX / 1280.f, .65f, 1.5f);
- const FString Name = QuickFocusName.ToString();
- const FString Action = QuickFocusText.ToString();
+ const float Margin = 14.f * Scale;
+ const float KeySpace = 34.f * Scale;
+ const float MouseOffset = 36.f * Scale;
+ const float GlyphSize = 24.f * Scale;
+ const float GlyphSpace = GlyphSize + 9.f * Scale;
+ const float MinimumCardWidth = 147.f * Scale;
+ const float MaximumCardX = FMath::Max(0.f, Canvas->SizeX - Margin - MinimumCardWidth);
+ const float MinimumCardX = FMath::Min(MaximumCardX, Margin + KeySpace + MouseOffset);
+ // Anchor to the reticle. Key visibility and wrapped text only change what is drawn around this point.
+ const FVector2D Card(FMath::Clamp(Canvas->SizeX * .5f + 53.f * Scale + KeySpace, MinimumCardX, MaximumCardX),
+                      Canvas->SizeY * .5f + 23.f * Scale);
+ const float AvailableWidth = Canvas->SizeX - float(Card.X) - Margin;
+ const float TextPadding = 25.f * Scale;
+ const float MaximumTextWidth = AvailableWidth - GlyphSpace - TextPadding;
+ if (MaximumTextWidth <= 0.f) return;
+
+ struct FPromptText
+ {
+  FString Value;
+  TArray<FWrappedStringElement> WrappedLines;
+  float Width = 0.f;
+  float Height = 0.f;
+ };
+ auto MeasureText = [&](const FText& Text, UFont* Font)
+ {
+  FPromptText Block;
+  Block.Value = Text.ToString();
+  if (Block.Value.IsEmpty()) return Block;
+
+  HUD->GetTextSize(Block.Value, Block.Width, Block.Height, Font, Scale);
+  if (Block.Width > MaximumTextWidth || Block.Value.Contains(TEXT("\n")))
+  {
+   FTextSizingParameters Parameters(Font, Scale, Scale);
+   Parameters.DrawXL = MaximumTextWidth;
+   Canvas->WrapString(Parameters, 0.f, Block.Value, Block.WrappedLines);
+   Block.Width = 0.f;
+   Block.Height = 0.f;
+   for (const FWrappedStringElement& Line : Block.WrappedLines)
+   {
+    Block.Width = FMath::Max(Block.Width, float(Line.LineExtent.X));
+    Block.Height += float(Line.LineExtent.Y);
+   }
+  }
+  return Block;
+ };
+
  auto* ActionFont = GEngine->GetMediumFont();
  auto* NameFont = GEngine->GetSmallFont();
- float ActionWidth, ActionHeight, NameWidth, NameHeight;
- HUD->GetTextSize(Action, ActionWidth, ActionHeight, ActionFont, Scale);
- HUD->GetTextSize(Name, NameWidth, NameHeight, NameFont, Scale);
-
- const float GlyphSize = 24 * Scale;
- const float GlyphSpace = QuickFocusIcon ? GlyphSize + 9 * Scale : 0;
- const auto* Catalog = bQuickFocusAvailable ? UBBSBInteractTypes::DefaultCatalog() : nullptr;
- auto* PrimaryIcon = Catalog && CanUsePrimaryOnQuickFocus() ? Catalog->HintIcons.FindRef(TEXT("MouseLeft")).Get() : nullptr;
- const float MouseOffset = PrimaryIcon ? 30 * Scale : 0;
- const float KeySpace = bQuickFocusAvailable ? 34 * Scale : 0;
- const FVector2D CardSize(FMath::Max(147.f * Scale, FMath::Max(ActionWidth, NameWidth) + GlyphSpace + 25 * Scale),
-                          FMath::Max(44.f * Scale, ActionHeight + NameHeight + 12 * Scale));
- const float RightLimit = Canvas->SizeX - CardSize.X - KeySpace - 14 * Scale;
- const float RowX = FMath::Max(14.f * Scale + MouseOffset, FMath::Min(Canvas->SizeX * .5f + 53 * Scale, RightLimit));
- const float RowY = Canvas->SizeY * .5f + 23 * Scale;
- const FVector2D Card(RowX + KeySpace, RowY);
+ const FPromptText Action = MeasureText(QuickFocusText, ActionFont);
+ const FPromptText Name = MeasureText(QuickFocusName, NameFont);
+ const FPromptText Reason = MeasureText(QuickFocusUnavailableReason, NameFont);
+ const float ReasonGap = Reason.Value.IsEmpty() ? 0.f : 3.f * Scale;
+ const float TextWidth = FMath::Max3(Action.Width, Name.Width, Reason.Width);
+ const float TextHeight = Action.Height + Name.Height + ReasonGap + Reason.Height;
+ const FVector2D CardSize(FMath::Min(AvailableWidth, FMath::Max(MinimumCardWidth, TextWidth + GlyphSpace + TextPadding)),
+                          FMath::Max(44.f * Scale, TextHeight + 12.f * Scale));
  const auto Rim = bQuickFocusAvailable ? BBSBPaper::Paper().CopyWithNewOpacity(.84f) : BBSBPaper::Muted();
  BBSBPaper::CanvasPolygon(Canvas, BBSBPaper::Shape(Card + FVector2D(3, 4) * Scale, CardSize, Scale), BBSBPaper::Shadow());
  BBSBPaper::CanvasPolygon(Canvas, BBSBPaper::Shape(Card, CardSize, Scale), Rim);
@@ -291,23 +382,39 @@ void UBBSBInteractionComponent::DrawQuickInteraction(AHUD* HUD, UCanvas* Canvas)
   const FVector2D Position = Centre - Pixels * .5f;
   HUD->DrawTexture(Texture, Position.X, Position.Y, Pixels.X, Pixels.Y, 0, 0, 1, 1, FLinearColor::White.CopyWithNewOpacity(Opacity));
  };
- const float CentreY = Card.Y + CardSize.Y * .5f;
- if (bQuickFocusAvailable)
- {
-  const FVector2D Centre(RowX + 12 * Scale, CentreY);
-  auto* Keycap = Catalog ? Catalog->HintIcons.FindRef(TEXT("Keycap")).Get() : nullptr;
-  DrawIcon(Keycap, Centre, 25 * Scale, 1.f);
-  DrawIcon(PrimaryIcon, FVector2D(Centre.X - MouseOffset, CentreY), 28 * Scale, 1.f);
-  float KeyWidth, KeyHeight;
-  HUD->GetTextSize(TEXT("F"), KeyWidth, KeyHeight, ActionFont, Scale);
-  HUD->DrawText(TEXT("F"), Keycap ? BBSBPaper::Ink() : BBSBPaper::Paper(), Centre.X - KeyWidth * .5f,
-                Centre.Y - KeyHeight * .5f, ActionFont, Scale);
- }
+
+ const float CentreY = Card.Y + 22.f * Scale;
+ const FVector2D KeyCentre(Card.X - KeySpace + 12.f * Scale, CentreY);
+ const bool bShowPrimary = QuickFocusLootId!=INDEX_NONE ? CanUsePrimaryOnQuickFocus() :
+  HasPrimaryQuickFocusBinding(Player, QuickFocusActor, bDialogueActive);
+ BBSBInputGlyph::DrawAction(HUD, KeyCentre, EKeys::F, BBSBGamepad::Interact, 25 * Scale, Scale);
+ if (bShowPrimary)
+  BBSBInputGlyph::DrawAction(HUD, FVector2D(KeyCentre.X - MouseOffset, CentreY),
+                           EKeys::LeftMouseButton, BBSBGamepad::Primary, 24 * Scale, .8f * Scale);
  DrawIcon(QuickFocusIcon, FVector2D(Card.X + 11 * Scale + GlyphSize * .5f, CentreY), GlyphSize, bQuickFocusAvailable ? 1.f : .55f);
- const float TextX = Card.X + GlyphSpace + 11 * Scale;
- const float TextY = CentreY - (ActionHeight + NameHeight) * .5f;
- const auto ActionColor = bQuickFocusAvailable ? BBSBPaper::Paper() : BBSBPaper::Cell();
- HUD->DrawText(Action, ActionColor, TextX, TextY, ActionFont, Scale);
- HUD->DrawText(Name, FLinearColor(.77f, .66f, .69f), TextX, TextY + ActionHeight, NameFont, Scale);
+
+ const float TextX = Card.X + GlyphSpace + 11.f * Scale;
+ const float TextY = Card.Y + 6.f * Scale;
+ auto DrawMeasuredText = [&](const FPromptText& Text, UFont* Font, FLinearColor Color, float Y)
+ {
+  if (Text.Value.IsEmpty()) return;
+  if (Text.WrappedLines.IsEmpty())
+  {
+   HUD->DrawText(Text.Value, Color, TextX, Y, Font, Scale);
+   return;
+  }
+  for (const FWrappedStringElement& Line : Text.WrappedLines)
+  {
+   HUD->DrawText(Line.Value, Color, TextX, Y, Font, Scale);
+   Y += float(Line.LineExtent.Y);
+  }
+ };
+
+ const FLinearColor UnavailableColor(.94f, .67f, .70f);
+ const FLinearColor ActionColor = !Reason.Value.IsEmpty() ? UnavailableColor :
+  (bQuickFocusAvailable ? BBSBPaper::Paper() : BBSBPaper::Cell());
+ DrawMeasuredText(Action, ActionFont, ActionColor, TextY);
+ DrawMeasuredText(Name, NameFont, FLinearColor(.77f, .66f, .69f), TextY + Action.Height);
+ DrawMeasuredText(Reason, NameFont, UnavailableColor, TextY + Action.Height + Name.Height + ReasonGap);
 }
 

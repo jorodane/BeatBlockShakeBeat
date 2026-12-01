@@ -106,7 +106,7 @@ bool UBBSBHuntingComponent::MoveCompanionWheelSlot(int32 Destination)
 void UBBSBHuntingComponent::TickEquipmentLoadout()
 {
  if(!bEquipmentLayoutPending || !Player || !Player->FieldActions || !bEquipmentInitialized || Player->Combat->bDead)return;
- auto* A=Player->FieldActions.Get();if(FSlateApplication::IsInitialized() && !FSlateApplication::Get().IsActive())return;
+ auto* A=Player->FieldActions.Get();if(!SavedBunniarSelection.IsSet() && FSlateApplication::IsInitialized() && !FSlateApplication::Get().IsActive())return;
  auto* Buddy=Cast<ABBSBBunniarCompanion>(A->BunniarEquipment);if(!Buddy)return;
  A->bInventoryLoadoutManaged=true;A->AvailableWeapons.Reset();A->EquipmentWheelIds.Init(INDEX_NONE,UBBSBFieldActionComponent::EquipmentWheelSlotCount);A->EquipmentWheelInstances.Init(FGuid(),UBBSBFieldActionComponent::EquipmentWheelSlotCount);
  for(const auto& E:EquippedItems)if(E.Item && E.Item->EquipmentKind==EBBSBItemEquipmentKind::Weapon && E.GridY>=0 && E.GridY<UBBSBFieldActionComponent::EquipmentWheelSlotCount)
@@ -118,7 +118,12 @@ void UBBSBHuntingComponent::TickEquipmentLoadout()
  auto* Mesh=Companion && !Companion->CompanionMesh.IsNull() ? Companion->CompanionMesh.LoadSynchronous():OriginalCompanionMesh.Get();
  if(Mesh && Buddy->Visual->GetSkeletalMeshAsset()!=Mesh)Buddy->Visual->SetSkeletalMesh(Mesh);
  Buddy->bFollowing=true;Buddy->SetActorHiddenInGame(false);
- if(A->PendingEquipmentId==INDEX_NONE && A->EquippedEquipmentId()!=0)
+ if(SavedBunniarSelection.IsSet())
+ {
+  if(!A->ApplySavedEquipmentSelection(SavedBunniarSelection.GetValue()))return;
+  SavedBunniarSelection.Reset();
+ }
+ else if(A->PendingEquipmentId==INDEX_NONE && A->EquippedEquipmentId()!=0)
  {
   if(A->EquippedWeaponInstance.IsValid() && A->EquipmentWheelInstances.Contains(A->EquippedWeaponInstance))A->RequestWeaponInstance(A->EquippedWeaponInstance);
   else

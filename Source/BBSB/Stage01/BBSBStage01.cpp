@@ -1,10 +1,12 @@
-﻿#include "Stage01/BBSBStage01.h"
+#include "Stage01/BBSBStage01.h"
+#include "Input/BBSBGamepad.h"
 #include "Save/BBSBSession.h"
 #include "BBSBCharacter.h"
 #include "Caravan/BBSBCaravan.h"
 #include "Character/BBSBRespawn.h"
 #include "Character/BBSBTraversal.h"
 #include "Field/BBSBRepairTool.h"
+#include "Interaction/BBSBLootChest.h"
 #include "Hunting/BBSBHunting.h"
 #include "Hunting/BBSBEquipmentGrowth.h"
 #include "Hunting/BBSBItem.h"
@@ -56,7 +58,9 @@ void ABBSBStage01Director::BindPlayer()
  if(!Player || !Player->InputComponent || !Player->FieldActions->BunniarEquipment)return;
  auto* PC=Cast<APlayerController>(Player->GetController());if(!PC || !PC->IsLocalController())return;
  Controls=NewObject<UInputComponent>(this,TEXT("Stage01StoryKeys"));Controls->RegisterComponent();Controls->Priority=20;
- Controls->BindKey(EKeys::R,IE_Pressed,this,&ABBSBStage01Director::UseTea);PC->PushInputComponent(Controls);
+ Controls->BindKey(EKeys::R,IE_Pressed,this,&ABBSBStage01Director::UseTea);
+ Controls->BindKey(BBSBGamepad::Tea,IE_Pressed,this,&ABBSBStage01Director::UsePadTea).bConsumeInput=false;
+ PC->PushInputComponent(Controls);
  Player->FieldActions->bShowPracticeHUD=false;PC->ClientSetHUD(ABBSBStage01HUD::StaticClass());bBound=true;
  UpdateTutorialGate();
  if(!HasTool())Player->FieldActions->RequestEquipment(0);else if(Phase!=EBBSBStage01Phase::Complete)GiveRepairTool();
@@ -120,6 +124,21 @@ void ABBSBStage01Director::UpdateTutorialGate()
  A->bTutorialConcertoGate=bEnforceTutorialLoadout && Phase<EBBSBStage01Phase::Restock;
  if(ArtCheckpoint)ArtCheckpoint->bTravelAvailable=Phase>=EBBSBStage01Phase::Restock;
 }
+void ABBSBStage01Director::RestoreToolSelection(FGuid SavedTool)
+{
+ ToolInstance=SavedTool;
+ bToolEquipPending=false;
+ if(HasTool() && Player && !ToolInstance.IsValid())
+ {
+  auto* Definition=RepairTool.LoadSynchronous();
+  for(const auto& Entry:Player->Hunting->EquippedItems)
+   if(Entry.Item==Definition) { ToolInstance=Entry.InstanceId;break; }
+  if(!ToolInstance.IsValid())
+   for(const auto& Entry:Player->Hunting->Items)
+    if(Entry.Item==Definition) { ToolInstance=Entry.InstanceId;break; }
+ }
+ UpdateTutorialGate();
+}
 bool ABBSBStage01Director::GiveRepairTool()
 {
  if(!Player)return false;auto* H=Player->Hunting.Get();auto* Def=RepairTool.LoadSynchronous();if(!Def)return false;
@@ -133,6 +152,21 @@ bool ABBSBStage01Director::GiveRepairTool()
  if(!Equipped && !H->PlaceOwnedItem(ToolInstance,H->Columns*H->Rows)) { Say(TEXT("도구는 가방에 보관했어요. Tab에서 장비 칸에 놓아주세요."));return false; }
  H->NotifyGrowthChanged();bToolEquipPending=true;return true;
 }
+void ABBSBStage01Director::FinishToolRecovery(ABBSBStage01Device* Device)
+{
+ CompleteObjective(Device);
+ Say(TEXT("나무 판과 고무 망치를 되찾았다!\n빠른 타격으로 한 방. 판을 고정하면 박자에 맞춰 세 번 칠 수 있어요."),7);
+}
+void ABBSBStage01Director::ReceiveToolChestLoot(ABBSBStage01Device* Device, ABBSBCharacter* Character, UBBSBItemDefinition* Item)
+{
+ if(!Device || Character!=Player || !Item || Item!=RepairTool.Get() || HasTool())return;
+ if(GiveRepairTool())FinishToolRecovery(Device);
+ else
+ {
+  CompleteObjective(Device);
+  Say(TEXT("도구를 가방에 챙겼어요. Tab에서 장비 칸에 놓아주세요."));
+ }
+}
 ABBSBStage01Device* ABBSBStage01Director::FindNode(EBBSBStage01Node Kind) const { for(ABBSBStage01Device* D:Devices)if(D && D->Kind==Kind)return D;return nullptr; }
 bool ABBSBStage01Director::AllQuiet(EBBSBStage01Voice Voice) const { bool Found=false;for(ABBSBStage01Singer* S:Singers)if(S && S->Voice==Voice) { Found=true;if(!S->bDefeated)return false; }return Found; }
 void ABBSBStage01Director::ApplyProgress()
@@ -141,6 +175,11 @@ void ABBSBStage01Director::ApplyProgress()
  for(ABBSBStage01Device* D:Devices)if(D)
  {
   bool Open=Solved.Contains(D->NodeId);
+  if(D->UsesLootChest() && HasTool())
+  {
+   Open=true;
+   D->LootChest->MarkRewardClaimed(RepairTool.LoadSynchronous());
+  }
   if(D->Kind==EBBSBStage01Node::UtilityDoor)Open=Phase>=EBBSBStage01Phase::ShopBattle;
   if(D->Kind==EBBSBStage01Node::TrioExit)Open=Phase>=EBBSBStage01Phase::Restock;
   if(D->Kind==EBBSBStage01Node::ReadyGate)Open=Phase>=EBBSBStage01Phase::ApproachCaptain;
@@ -148,7 +187,7 @@ void ABBSBStage01Director::ApplyProgress()
   else D->bSolved=Open;
  }
  if(CaptainLight)if(auto* L=CaptainLight->FindComponentByClass<ULightComponent>())L->SetVisibility(HasCompletedObjective(EBBSBStage01Node::LightLever));
- for(ABBSBStage01Singer* S:Singers)if(S && Quieted.Contains(S->SingerId)) { S->bDefeated=true;S->Health=0;S->SetActorEnableCollision(false); }
+ for(ABBSBStage01Singer* S:Singers)if(S && Quieted.Contains(S->SingerId)) { S->bDefeated=true;S->Health=0;S->UpdateDefeatCollision(); }
 }
 void ABBSBStage01Director::Tick(float DT)
 {
@@ -185,8 +224,15 @@ void ABBSBStage01Director::Tick(float DT)
   if(T>=1 || (Hit.bBlockingHit && T>.2f)) { bLadderMoving=false;Player->GetCharacterMovement()->SetMovementMode(MOVE_Falling);if(bMoveIgnored)if(auto* PC=Cast<APlayerController>(Player->GetController()))PC->SetIgnoreMoveInput(false);bMoveIgnored=false;Player->FieldActions->ResetActionState(); }
  }
  if(Phase==EBBSBStage01Phase::Cargo && Solved.Contains(TEXT("CargoTrapdoor")) && Player->GetActorLocation().Z>WorldRoofEntry().Z-130)Advance(EBBSBStage01Phase::Rooftops);
- if(Phase==EBBSBStage01Phase::Rooftops && FVector::Dist2D(Player->GetActorLocation(),WorldTrioCenter())<1100 && Player->GetActorLocation().Z<WorldTrioCenter().Z+500)
- { Advance(EBBSBStage01Phase::Trio);Say(TEXT("버니아 트리오: 빰!\n레파라도: ...귀찮게 됐네."),4); }
+ if(Phase==EBBSBStage01Phase::Rooftops)
+ {
+  const FVector At=Player->GetActorLocation(),Center=WorldTrioCenter();
+  const bool bInArena=At.Z<Center.Z+500 && FVector::DistSquared2D(At,Center)<FMath::Square(1100.0);
+  const bool bLandedAtEntrance=Player->GetCharacterMovement()->IsMovingOnGround() && FMath::Abs(At.Z-Center.Z)<220
+   && FVector::DistSquared2D(At,WorldTrioEntry())<FMath::Square(350.0);
+  if(bInArena || bLandedAtEntrance)
+  { Advance(EBBSBStage01Phase::Trio);Say(TEXT("버니아 트리오: 빰!\n레파라도: ...귀찮게 됐네."),4); }
+ }
  if(Phase==EBBSBStage01Phase::ApproachCaptain && FVector::Dist2D(Player->GetActorLocation(),WorldCaptainCenter())<1500 && FMath::Abs(Player->GetActorLocation().Z-WorldCaptainCenter().Z)<400)
  { Advance(EBBSBStage01Phase::Captain);Say(TEXT("상단장: ...분명 어제까지는 잘 됐는데.\n레파라도: 일단, 그 삑사리부터 멈추죠.")); }
  TickCombat(DT);TickGrab(DT);TickMusic();
@@ -244,7 +290,7 @@ void ABBSBStage01Director::TalkTo(ABBSBStage01NPC* NPC)
    Advance(EBBSBStage01Phase::FindLight);
    Partner(TEXT("트리오가 남긴 공명 조각은 옆 교환대에서 구슬로 바꿀 수 있어."));
    Hero(TEXT("잠깐 정비하고 가죠. 다음은 어디예요?"));
-   Partner(TEXT("표식에서는 회복 차를 채울 수 있어. 차는 R로 마셔."));
+   Partner(TEXT("표식에서는 회복 차를 채울 수 있어. 다쳤을 때 한 모금 마셔 봐."));
    if(PreparedEarly)
    {
     Partner(TEXT("1호차 조명도 벌써 켜줬구나. 상단장님이 혼자 연주하고 계셔."));
@@ -277,17 +323,30 @@ bool ABBSBStage01Director::UseDevice(ABBSBStage01Device* D)
  if(!D || !Player)return false;
  switch(D->Kind)
  {
- case EBBSBStage01Node::CabinDoor: if(Phase==EBBSBStage01Phase::Opening)Advance(EBBSBStage01Phase::Outside);break;
+ case EBBSBStage01Node::CabinDoor:
+  if (Phase==EBBSBStage01Phase::Opening)
+  {
+   Advance(EBBSBStage01Phase::Outside);
+   Player->Interaction->SpeakAsBunniar(NSLOCTEXT("BBSBStage01","CabinDoorOpenedSpeech","열렸다! 밖을 살펴보자."));
+  }
+  break;
  case EBBSBStage01Node::LowerLadder:case EBBSBStage01Node::ClimbLadder:
   if(D->bSolved || D->Kind==EBBSBStage01Node::ClimbLadder)return D->MountLadder();break;
  case EBBSBStage01Node::ToolCache:
+  if(D->UsesLootChest())return D->LootChest->ClaimRewards(Player);
   if(HasTool()) { Say(TEXT("나무 판과 고무 망치는 이미 챙겼다."));return true; }
   if(!GiveRepairTool())return false;
-  CompleteObjective(D);Say(TEXT("나무 판과 고무 망치를 되찾았다!\n좌클릭: 빠른 한 방 · 우클릭 유지 + 좌클릭: 판을 대고 세 번"),7);return true;
+  FinishToolRecovery(D);return true;
  case EBBSBStage01Node::UtilityDoor: if(Phase<EBBSBStage01Phase::ShopBattle) { Say(TEXT("6호차 상인이 문을 잠갔다. 먼저 말을 걸어보자."));return false; }break;
  case EBBSBStage01Node::CargoButton: if(Phase<EBBSBStage01Phase::Cargo)return false;break;
  case EBBSBStage01Node::CargoLever:
-  if(!Solved.Contains(TEXT("CargoPower"))) { Say(TEXT("화물 전원을 먼저 켜주세요."));return false; }break;
+  if (!Solved.Contains(TEXT("CargoPower")))
+  {
+   if (!Player->Interaction->SpeakAsBunniar(NSLOCTEXT("BBSBStage01","CargoPowerSpeech","화물 전원부터 켜야겠어.")))
+    Say(TEXT("화물 전원을 먼저 켜주세요."));
+   return false;
+  }
+  break;
  case EBBSBStage01Node::CargoLift:
   if(!Solved.Contains(TEXT("CargoWinch"))) { Say(TEXT("화물 고정 레버를 먼저 내려주세요."));return false; }
   if(D->bSolved) { Solved.Remove(D->NodeId);D->SetSolved(false);SaveProgress();Say(TEXT("승강 발판을 아래로 부른다."));return true; }
@@ -306,7 +365,7 @@ bool ABBSBStage01Director::UseDevice(ABBSBStage01Device* D)
  }
  case EBBSBStage01Node::BuyTea:
   if(Tea>=3) { Say(TEXT("회복 차가 가득 찼어요. 표식에서도 리필할 수 있어요."));return false; }
-  if(!Player->Hunting->SpendNotes(10)) { Say(TEXT("노트가 10개 필요해요."));return false; }++Tea;SaveProgress();Say(TEXT("회복 차 +1 · R로 마시기"));return true;
+  if(!Player->Hunting->SpendNotes(10)) { Say(TEXT("노트가 10개 필요해요."));return false; }++Tea;SaveProgress();Say(TEXT("회복 차 +1"));return true;
  case EBBSBStage01Node::BuyParts:
  {
   auto* Item=LoadObject<UBBSBItemDefinition>(nullptr,TEXT("/Game/BBSB/Hunting/Items/DA_Item_InkDrop.DA_Item_InkDrop"));
@@ -345,7 +404,12 @@ void ABBSBStage01Director::ReportQuiet(ABBSBStage01Singer* S)
   Say(TEXT("상단장: ...내 탓만은 아니었던 거구나.\n레파라도: 그러니까, 이제 좀 쉬세요.\n활강 모듈 획득 · 반 발자국 더 나아갈 준비가 되었다"),12);
  }
 }
-void ABBSBStage01Director::RefillAtCheckpoint(ABBSBCharacter* Character) { if(Character!=Player || Phase<EBBSBStage01Phase::Restock)return;Tea=3;SaveProgress();Say(TEXT("회복 차 3 / 3 · R로 마시기")); }
+void ABBSBStage01Director::RefillAtCheckpoint(ABBSBCharacter* Character) { if(Character!=Player || Phase<EBBSBStage01Phase::Restock)return;Tea=3;SaveProgress();Say(TEXT("회복 차 3 / 3")); }
+void ABBSBStage01Director::UsePadTea()
+{
+ if (Player && !Player->Combat->IsStageLocked() && !Player->Combat->bExternalRhythmGrab &&
+     !Player->Hunting->bInventoryOpen && !Player->Interaction->bDialogueActive) UseTea();
+}
 void ABBSBStage01Director::UseTea()
 {
  if(!Player || Tea<=0 || Player->Combat->bDead || Player->Respawn->IsSequenceActive() || bGrabActive)return;

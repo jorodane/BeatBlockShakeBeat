@@ -1,4 +1,5 @@
 #include "Combat/BBSBCombat.h"
+#include "UI/BBSBPlayerPreferences.h"
 #include "Combat/BBSBDamageCameraShake.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Camera/CameraModifier_CameraShake.h"
@@ -42,12 +43,13 @@ void UBBSBCombatComponent::StartPlayerDamageFeedback(float Damage)
  ++PlayerDamageFeedbackSerial;
  auto* PC=Character ? Cast<APlayerController>(Character->GetController()):nullptr;
  if(!PC || !PC->IsLocalController() || !PC->PlayerCameraManager) return;
- if(DamageShakeDuration<=0.f || DamageShakeStrength<=0.f || PC->GetViewTarget()!=Character)
+ const float ShakeStrength=FMath::Clamp(DamageShakeStrength,0.f,2.f)*BBSBPlayerPreferences::DamageShakeScale();
+ if(DamageShakeDuration<=0.f || ShakeStrength<=0.f || PC->GetViewTarget()!=Character)
  {
   if(DamageCameraShake) PC->PlayerCameraManager->StopCameraShake(DamageCameraShake,true);
   DamageCameraShake=nullptr;return;
  }
- FAddCameraShakeParams Params(FMath::Clamp(DamageShakeStrength,0.f,2.f)*PlayerDamageFeedbackScale);
+ FAddCameraShakeParams Params(ShakeStrength*PlayerDamageFeedbackScale);
  Params.DurationOverride=FMath::Clamp(DamageShakeDuration,.01f,2.f);
  DamageCameraShake=PC->PlayerCameraManager->StartCameraShake(UBBSBDamageCameraShake::StaticClass(),Params);
 }
@@ -64,7 +66,7 @@ void UBBSBCombatComponent::TickDamageFeedback()
 {
  const double Now=GetWorld()->GetTimeSeconds();const float Age=Now-LastPlayerDamageAt;
  DamageVignetteAlpha=FMath::Clamp(DamageVignetteOpacity,0.f,.6f)*PlayerDamageFeedbackScale*HitPulse(Age,DamageVignetteDuration);
- DamageShakeAlpha=PlayerDamageFeedbackScale*HitPulse(Age,DamageShakeDuration);
+ DamageShakeAlpha=BBSBPlayerPreferences::DamageShakeScale()*PlayerDamageFeedbackScale*HitPulse(Age,DamageShakeDuration);
  const float Lifetime=FMath::Max(.1f,DamageNumberLifetime);
  DamagePopups.RemoveAll([&](const FBBSBDamagePopup& Popup){return Now-Popup.StartedAt>=Lifetime;});
  for(auto& Popup:DamagePopups)

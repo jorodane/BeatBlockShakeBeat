@@ -1,4 +1,5 @@
 #include "BBSBCombat.h"
+#include "Input/BBSBGamepad.h"
 #include "World/BBSBPlacement.h"
 #include "Hunting/BBSBEquipmentGrowth.h"
 #include "BBSBCharacter.h"
@@ -63,6 +64,17 @@ void UBBSBCombatComponent::EndPlay(const EEndPlayReason::Type Reason)
 	Super::EndPlay(Reason);
 }
 
+namespace
+{
+ const TArray<FKey> DefenseKeys[] =
+ {
+  {EKeys::W, EKeys::Gamepad_DPad_Up},
+  {EKeys::D, EKeys::Gamepad_DPad_Right},
+  {EKeys::S, EKeys::X, EKeys::Gamepad_DPad_Down},
+  {EKeys::A, EKeys::Gamepad_DPad_Left}
+ };
+}
+
 void UBBSBCombatComponent::BindControls()
 {
 	UInputComponent* Input=Character ? Character->FindComponentByClass<UInputComponent>() : nullptr;
@@ -86,17 +98,20 @@ void UBBSBCombatComponent::BindControls()
 		}
 	}
 #endif
-	Input->BindKey(EKeys::W,IE_Pressed,this,&UBBSBCombatComponent::UpDown).bConsumeInput=false;
-	Input->BindKey(EKeys::W,IE_Released,this,&UBBSBCombatComponent::UpUp).bConsumeInput=false;
-	Input->BindKey(EKeys::D,IE_Pressed,this,&UBBSBCombatComponent::RightDown).bConsumeInput=false;
-	Input->BindKey(EKeys::D,IE_Released,this,&UBBSBCombatComponent::RightUp).bConsumeInput=false;
-	Input->BindKey(EKeys::S,IE_Pressed,this,&UBBSBCombatComponent::DownSDown).bConsumeInput=false;
-	Input->BindKey(EKeys::S,IE_Released,this,&UBBSBCombatComponent::DownSUp).bConsumeInput=false;
-	Input->BindKey(EKeys::X,IE_Pressed,this,&UBBSBCombatComponent::DownXDown).bConsumeInput=false;
-	Input->BindKey(EKeys::X,IE_Released,this,&UBBSBCombatComponent::DownXUp).bConsumeInput=false;
-	Input->BindKey(EKeys::A,IE_Pressed,this,&UBBSBCombatComponent::LeftDown).bConsumeInput=false;
-	Input->BindKey(EKeys::A,IE_Released,this,&UBBSBCombatComponent::LeftUp).bConsumeInput=false;
-	Input->BindKey(EKeys::MiddleMouseButton,IE_Pressed,this,&UBBSBCombatComponent::ToggleTargetLock);
+ for (int32 Direction=0; Direction<UE_ARRAY_COUNT(DefenseKeys); ++Direction)
+  for (const FKey& Key : DefenseKeys[Direction])
+  {
+   FInputKeyBinding Press(FInputChord(Key), IE_Pressed);
+   Press.bConsumeInput=false;
+   Press.KeyDelegate.GetDelegateForManualSet().BindUObject(this, &UBBSBCombatComponent::ParryDown, Direction);
+   Input->KeyBindings.Add(MoveTemp(Press));
+   FInputKeyBinding Release(FInputChord(Key), IE_Released);
+   Release.bConsumeInput=false;
+   Release.KeyDelegate.GetDelegateForManualSet().BindUObject(this, &UBBSBCombatComponent::ReleaseBoundDefense, Direction);
+   Input->KeyBindings.Add(MoveTemp(Release));
+  }
+ for (const FKey& Key : {EKeys::MiddleMouseButton, BBSBGamepad::TargetLock})
+  Input->BindKey(Key,IE_Pressed,this,&UBBSBCombatComponent::ToggleTargetLock);
 	Input->BindKey(EKeys::PageUp,IE_Pressed,this,&UBBSBCombatComponent::PreviousTarget);
 	Input->BindKey(EKeys::PageDown,IE_Pressed,this,&UBBSBCombatComponent::NextTarget);
 	if (auto* Actions=Character->FindComponentByClass<UBBSBFieldActionComponent>(); Actions && Actions->bEnablePracticeControls)
@@ -330,14 +345,21 @@ void UBBSBCombatComponent::ParryDown(int32 Direction)
 }
 void UBBSBCombatComponent::ParryUp(int32 Direction) { if (Direction>=0 && Direction<4) Inputs[Direction].Up(); }
 bool UBBSBCombatComponent::IsDirectionHeld(int32 Direction) const { return Direction>=0 && Direction<4 && Inputs[Direction].bHeld; }
-void UBBSBCombatComponent::ClearParry() { for (auto& Input:Inputs) Input=FBBSBParryInput(); bDownS=bDownX=false;CancelDefenseMotion(); }
-void UBBSBCombatComponent::UpDown() { ParryDown(0); } void UBBSBCombatComponent::UpUp() { ParryUp(0); }
-void UBBSBCombatComponent::RightDown() { ParryDown(1); } void UBBSBCombatComponent::RightUp() { ParryUp(1); }
-void UBBSBCombatComponent::LeftDown() { ParryDown(3); } void UBBSBCombatComponent::LeftUp() { ParryUp(3); }
-void UBBSBCombatComponent::DownSDown() { bDownS=true; ParryDown(2); }
-void UBBSBCombatComponent::DownSUp() { bDownS=false; if (!bDownX) ParryUp(2); }
-void UBBSBCombatComponent::DownXDown() { bDownX=true; ParryDown(2); }
-void UBBSBCombatComponent::DownXUp() { bDownX=false; if (!bDownS) ParryUp(2); }
+void UBBSBCombatComponent::ClearParry()
+{
+ for (auto& Input : Inputs) Input=FBBSBParryInput();
+ CancelDefenseMotion();
+}
+
+void UBBSBCombatComponent::ReleaseBoundDefense(int32 Direction)
+{
+ const auto* PC = Character ? Cast<APlayerController>(Character->GetController()) : nullptr;
+ if (PC)
+  for (const FKey& Key : DefenseKeys[Direction])
+   if (PC->IsInputKeyDown(Key)) return;
+ ParryUp(Direction);
+}
+
 void UBBSBCombatComponent::PreviousTarget() { CycleTarget(-1); } void UBBSBCombatComponent::NextTarget() { CycleTarget(1); }
 
 EBBSBParryResult UBBSBCombatComponent::ResolveContact(const FVector& Contact,int32 HoldGroup,float Damage,AActor* Causer)

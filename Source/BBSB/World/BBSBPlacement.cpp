@@ -41,7 +41,8 @@ AActor* UBBSBPlacementAuthoringTools::ReplacePlacedActor(AActor* Original,TSubcl
  const auto* Device=Cast<ABBSBStage01Device>(Original);const FName Node=Device ? Device->NodeId:NAME_None;
  const bool Local=Device ? Device->bLocalPlacement:Cast<ABBSBStage01Director>(Original) ? CastChecked<ABBSBStage01Director>(Original)->bLocalPlacement:false;
  const bool AutoId=Device && Device->bAutomaticNodeId;
- const bool SpawnCarrier=Cast<ABBSBStage01Singer>(Original) && CastChecked<ABBSBStage01Singer>(Original)->bSpawnCarrierIfMissing;
+ const auto* Singer=Cast<ABBSBStage01Singer>(Original);
+ const bool bCarryEnabled=Singer && Singer->UsesCarryBody();
  TArray<UObject*> Instances;GetObjectsOfClass(OldClass,Instances,true);TSet<UObject*> Keep;
  for(UObject* Object:Instances)if(Object!=Original)Keep.Add(Object);
  FReplaceInstancesOfClassParameters Params;Params.InstancesThatShouldUseOldClass=&Keep;Params.bPreserveRootComponent=false;
@@ -58,7 +59,7 @@ AActor* UBBSBPlacementAuthoringTools::ReplacePlacedActor(AActor* Original,TSubcl
  Result->SetActorLabel(Label);Result->SetFolderPath(Folder);
  if(auto* New=Cast<ABBSBStage01Device>(Result)) { New->NodeId=Node;New->bAutomaticNodeId=AutoId;New->bLocalPlacement=Local; }
  if(auto* New=Cast<ABBSBStage01Director>(Result))New->bLocalPlacement=Local;
- if(auto* New=Cast<ABBSBStage01Singer>(Result))New->bSpawnCarrierIfMissing=SpawnCarrier;
+ if(auto* New=Cast<ABBSBStage01Singer>(Result))New->bCarryEnabled=bCarryEnabled;
  Result->MarkPackageDirty();return Result;
 #else
  return nullptr;
@@ -86,7 +87,7 @@ TArray<USceneComponent*> ABBSBStage01Device::SurfaceFrames() const
 void ABBSBStage01Device::BuildPlacementSurfaces()
 {
  for(UStaticMeshComponent* Surface:PlacementSurfaces)if(IsValid(Surface))Surface->DestroyComponent();PlacementSurfaces.Reset();
- if(!Targets.IsEmpty())return;
+ if(UsesLootChest() || !Targets.IsEmpty())return;
  const bool bGeneratedLadder = Kind == EBBSBStage01Node::LowerLadder || Kind == EBBSBStage01Node::ClimbLadder;
  for(int32 I=0;I<SurfaceParts.Num();++I)
  {

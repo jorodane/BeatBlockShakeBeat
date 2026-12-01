@@ -23,7 +23,6 @@ public:
  ABBSBLootPickup();
  virtual void BeginPlay() override;
  virtual void EndPlay(const EEndPlayReason::Type Reason) override;
- virtual void Tick(float DT) override;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) TObjectPtr<USphereComponent> PickupQuery;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly) TObjectPtr<UStaticMeshComponent> Visual;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Presentation") TObjectPtr<UStaticMeshComponent> RarityBeam;
@@ -54,25 +53,10 @@ public:
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Item") FBBSBInventoryEntry WeaponPayload;
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Item") bool bDropping=false;
  UFUNCTION(BlueprintCallable,Category="Item") void BeginDrop(FVector RestPoint);
- int32 TakeQuantity(int32 Requested);
- void BeginCollectionFlight(UBBSBHuntingComponent* Collector);
- void PlayCollectionFlight(UBBSBHuntingComponent* Collector);
  UFUNCTION(BlueprintPure,Category="Presentation") FLinearColor BeamColor() const { return Item ? Item->IsFieldResource() ? Item->Color:Item->RarityColor():FLinearColor::White; }
- UFUNCTION(BlueprintPure,Category="Item") bool IsAvailable() const { return !bClaimed && Item && Quantity>0; }
+ UFUNCTION(BlueprintPure,Category="Item") bool IsAvailable() const;
+ int32 FieldLootId() const { return LootId; }
+
 private:
- TWeakObjectPtr<UBBSBHuntingComponent> RegisteredWith,CollectingWith;
- FVector FlightFrom=FVector::ZeroVector,Rest=FVector::ZeroVector;
- FVector MeshScale=FVector(.22f);
- double FlightStartedAt=0;
- UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> BeamMID;
- UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> ResourceGlowMID;
- bool bLargeResource=false;
- double NameQueryAt=0;
- float DropGravity=1200.f;
- bool bDropDeflected=false;
- void TickDrop(float DT);
- void FinishDrop(const FVector& Point);
- void AddTrailSample();
- void UpdateNameVisibility();
- void UpdateResourceFacing();
+ int32 LootId=INDEX_NONE;
 };

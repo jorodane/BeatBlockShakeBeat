@@ -1,7 +1,7 @@
 #include "Hunting/BBSBHunting.h"
 #include "World/BBSBPlacement.h"
 #include "Save/BBSBSession.h"
-#include "Hunting/BBSBLootPickup.h"
+#include "Hunting/BBSBFieldLoot.h"
 #include "Hunting/BBSBLootBurst.h"
 #include "Hunting/BBSBInventoryWidget.h"
 #include "Hunting/BBSBEquipmentGrowth.h"
@@ -53,10 +53,17 @@ void UBBSBHuntingComponent::TickComponent(float DT,ELevelTick Type,FActorCompone
  {
   bHuntingInitialized=true;LoadedDefaultLoot=DefaultLootTable.LoadSynchronous();
   if(Player->EquipmentGrowth)Player->EquipmentGrowth->EnsureInitialized();
+  ResourceDefinition(EBBSBRewardResource::Note);
+  ResourceDefinition(EBBSBRewardResource::Ecstatic);
   const bool Loaded=bPersistProgress && !UBBSBSessionSubsystem::Owns(GetWorld()) && LoadProgress();
   if(!Loaded && Player->EquipmentGrowth)Player->EquipmentGrowth->InitializeProfile(true);
   if(!bEquipmentInitialized)InitializeEquipment();
-  for(TActorIterator<ABBSBLootPickup> It(GetWorld());It;++It)RegisterLoot(*It);
+  if(auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this))
+  {
+   FieldLoot->PrepareTable(LoadedDefaultLoot);
+   for(TActorIterator<ABBSBInkEnemy> It(GetWorld());It;++It)
+    if(!It->LootTable.IsNull())FieldLoot->PrepareTable(It->LootTable.LoadSynchronous());
+  }
  }
  const bool Dead=Player->Combat && Player->Combat->bDead;
  if(Dead)StopCollection();
@@ -111,12 +118,14 @@ void UBBSBHuntingComponent::GrantEnemyRewards(ABBSBInkEnemy* Enemy)
   if(GetWorld()->LineTraceSingleByObjectType(Hit,Ground+FVector::UpVector*120,Ground-FVector::UpVector*1200,
     BBSBCombatVisuals::GeometryTypes(),FCollisionQueryParams(SCENE_QUERY_STAT(BBSBLootGround),true,Enemy)))Ground=Hit.ImpactPoint;
   else Ground.Z=Origin.Z-Enemy->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
-  FTransform Transform(FRotator::ZeroRotator,Origin+FVector::UpVector*35);
-  auto* Loot=GetWorld()->SpawnActorDeferred<ABBSBLootPickup>(UBBSBPlacementAuthoringTools::ResolvePlacementClass(ABBSBLootPickup::StaticClass()),Transform,Enemy,nullptr,ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
-  if(!Loot)continue;
-  Loot->Item=Roll.Item;Loot->Quantity=FMath::RandRange(Low,High);
-  Loot->bConcertoReward=Roll.Item->IsFieldResource() && Player->EquipmentGrowth && Player->EquipmentGrowth->bConcertoActive;
-  Loot->FinishSpawning(Transform);Loot->BeginDrop(Ground+FVector::UpVector*16);if(Loot->bConcertoReward)Collect(Loot);
+  auto* FieldLoot=UBBSBFieldLootSubsystem::Get(this);
+  if(!FieldLoot)continue;
+  const bool bConcertoReward=Roll.Item->IsFieldResource() && Player->EquipmentGrowth && Player->EquipmentGrowth->bConcertoActive;
+  const int32 Id=FieldLoot->AddPickup(UBBSBFieldLootSubsystem::MakePayload(Roll.Item,FMath::RandRange(Low,High)),
+   Origin+FVector::UpVector*35,Enemy,bConcertoReward);
+  if(Id==INDEX_NONE)continue;
+  FieldLoot->Scatter(Id,Ground+FVector::UpVector*16,.82f,155.f);
+  if(bConcertoReward)Collect(Id);
   if(Ordinary)++OrdinaryDrops;
  }
 }
@@ -298,7 +307,13 @@ bool UBBSBHuntingComponent::ApplyProfile(UBBSBHuntingSave* Save)
  ExperienceGains.Reset();RecentNotesGain=0;LastNotesGainAt=-100;
  if(Player)
  {
-  if(Save->Version>=4) { Player->FieldActions->EquippedWeaponInstance=Save->SelectedWeaponInstance;Player->FieldActions->LastCombatWeaponInstance=Save->LastCombatWeaponInstance;if(Save->bBunniarSelected)Player->FieldActions->RequestEquipment(0); }
+  SavedBunniarSelection.Reset();
+  if(Save->Version>=4)
+  {
+   Player->FieldActions->EquippedWeaponInstance=Save->SelectedWeaponInstance;
+   Player->FieldActions->LastCombatWeaponInstance=Save->LastCombatWeaponInstance;
+   SavedBunniarSelection=Save->bBunniarSelected;
+  }
   if(Player->Respawn)Player->Respawn->LoadTravel(Save);
   if(Player->EquipmentGrowth) { Player->EquipmentGrowth->LoadFromSave(Save);Player->EquipmentGrowth->InitializeProfile(Save->Version<4); }
  }

@@ -1,4 +1,7 @@
 #include "Character/BBSBWorldMap.h"
+#include "BBSBPlayerController.h"
+#include "Input/BBSBGamepad.h"
+#include "UI/BBSBInputGlyph.h"
 #include "HAL/PlatformTime.h"
 #include "UI/BBSBPaperTheme.h"
 #include "Character/BBSBTerrainMapData.h"
@@ -74,7 +77,7 @@ FVector2D UBBSBWorldMapWidget::NavigationButtonCenter(FName Key) const
  return FVector2D::ZeroVector;
 }
 void UBBSBWorldMapWidget::CancelPointerDrag()
-{
+{ PadPan=FVector2D::ZeroVector;PadSelectedPoint.Reset();
  bPanPending=bDragging=false;
  if(FSlateApplication::IsInitialized())if(const auto Widget=GetCachedWidget();Widget.IsValid() && Widget->HasMouseCapture())FSlateApplication::Get().ReleaseAllPointerCapture();
 }
@@ -107,18 +110,27 @@ int32 UBBSBWorldMapWidget::NativePaint(const FPaintArgs& Args,const FGeometry& G
   BBSBPaper::SlatePanel(G,E,Base,MapAt-FVector2D(20,80)*S,FVector2D(MapSize.X+284*S,MapSize.Y+152*S),S);
   Box(MapAt,MapSize,BBSBPaper::Cell(),2);
   Text(TEXT("지도"),MapAt-FVector2D(0,65*S),27,Paper);
-  Text(TEXT("휠 확대·축소 · 드래그 이동 · M / Esc 닫기"),MapAt+FVector2D(76,-48)*S,11,Grey);
+  const auto* Controller=GetOwningPlayer();
+  const bool bPad=BBSBGamepad::IsActive(Controller);
+  const auto Legend=[&](const FKey& Key){ return BBSBInputGlyph::KeyLegend(Controller,Key).ToString(); };
+  const FString NavigationHint=bPad ? FString::Printf(TEXT("왼쪽 스틱 이동 · %s/%s 확대·축소 · %s 닫기"),
+   *Legend(BBSBGamepad::Secondary), *Legend(BBSBGamepad::Primary), *Legend(BBSBGamepad::Cancel())) :
+   TEXT("휠 확대·축소 · 드래그 이동 · M / Esc 닫기");
+  Text(NavigationHint,MapAt+FVector2D(76,-48)*S,11,Grey);
   Box(CloseAt,CloseSize,BBSBPaper::Hover(),3);Text(TEXT("×"),CloseAt+FVector2D(10,4)*S,22,Paper);
-  Text(TEXT("우클릭: 표식 등록/삭제 · 휠클릭: 핑"),MapAt-FVector2D(0,21*S),10,Grey);
+  const FString Annotations=bPad ? FString::Printf(TEXT("%s 중앙에 표식 등록/삭제 · %s 핑 · LS 내 위치"),
+   *Legend(BBSBGamepad::Interact), *Legend(BBSBGamepad::Inventory)) : TEXT("우클릭: 표식 등록/삭제 · 휠클릭: 핑");
+  Text(Annotations,MapAt-FVector2D(0,21*S),10,Grey);
   Text(TEXT("리스폰 표식"),ListAt,19,Paper);
   int32 Row=0;
   for(ABBSBRespawnPoint* Point:Map->Points)if(IsValid(Point))
   {
    const FVector2D At=ListAt+FVector2D(0,(36+Row++*48)*S);const bool Available=Map->IsPointAvailable(Point);
-   const bool Hover=InMapRect(Pointer,At,FVector2D(220,42)*S);
+   const bool Hover=bPad ? PadSelectedPoint.Get()==Point : InMapRect(Pointer,At,FVector2D(220,42)*S);
    Box(At,FVector2D(220,42)*S,Hover && Available ? BBSBPaper::Hover():BBSBPaper::Cell(),3);
    Text(Available ? Point->PointName.ToString():TEXT("미등록 표식"),At+FVector2D(12,5)*S,14,Available ? Mint:Grey);
-   Text(Available ? TEXT("클릭하여 버니아로 이동"):TEXT("먼저 표식에 상호작용하세요"),At+FVector2D(12,24)*S,9,Grey);
+   const FString Travel=bPad ? FString::Printf(TEXT("↑/↓ 선택 · %s 이동"),*Legend(BBSBGamepad::Confirm())) : TEXT("클릭하여 버니아로 이동");
+   Text(Available ? Travel:TEXT("먼저 표식에 상호작용하세요"),At+FVector2D(12,24)*S,9,Grey);
   }
   Text(TEXT("▲ 현재 위치    ◆ 등록한 표식    ◇ 미등록"),MapAt+FVector2D(0,MapSize.Y+12*S),10,Paper);
   auto Button=[&](FVector2D At,FVector2D Size,const FString& Label,bool Enabled)
@@ -155,36 +167,111 @@ int32 UBBSBWorldMapWidget::NativePaint(const FPaintArgs& Args,const FGeometry& G
  if(InMapRect(At,MapAt,MapSize))
  { const TArray<FVector2D> Arrow={At+Forward*R,At-Forward*R*.7+Right*R*.65,At-Forward*R*.35,At-Forward*R*.7-Right*R*.65,At+Forward*R};Lines(Arrow,FLinearColor::Black,4,7);Lines(Arrow,Paper,2,8); }
  PaintAnnotations(G,E,Base+6);
+ if (bFullMap && BBSBGamepad::IsActive(GetOwningPlayer()))
+ {
+  const FVector2D C=MapAt+MapSize*.5;
+  Lines({C-FVector2D(7*S,0),C+FVector2D(7*S,0)},Paper,1.6f,9);
+  Lines({C-FVector2D(0,7*S),C+FVector2D(0,7*S)},Paper,1.6f,9);
+ }
  Text(TEXT("N"),MapAt+FVector2D(MapSize.X*.5f-5*S,5*S),12,Paper,8);E.PopClip();
  return Base+10;
 }
+void UBBSBWorldMapWidget::NoteMapInput(const FKey& Key)
+{
+ if (auto* PC=Cast<ABBSBPlayerController>(GetOwningPlayer())) PC->NoteInputDevice(Key);
+ if (!Key.IsGamepadKey()) PadPan=FVector2D::ZeroVector;
+ InvalidateLayoutAndVolatility();
+}
+
+void UBBSBWorldMapWidget::SelectPadTravelPoint(int32 Step)
+{
+ TArray<ABBSBRespawnPoint*> Available;
+ for (ABBSBRespawnPoint* Point:Map->Points)
+  if (IsValid(Point) && Map->IsPointAvailable(Point)) Available.Add(Point);
+ if (Available.IsEmpty()) { PadSelectedPoint.Reset();return; }
+ const int32 Current=Available.IndexOfByKey(PadSelectedPoint.Get());
+ const int32 Index=Current==INDEX_NONE ? (Step>0 ? 0 : Available.Num()-1) : (Current+Step+Available.Num())%Available.Num();
+ PadSelectedPoint=Available[Index];
+}
+
+void UBBSBWorldMapWidget::ToggleMarker(FVector2D UV)
+{
+ const double Threshold=14*PaintScale/(FMath::Max(1.,MapSize.X)*Zoom);
+ for (const auto& Marker:Map->UserMarkers)
+  if (Marker.Level==Map->AnnotationLevel() && FVector2D::DistSquared(UV,Map->WorldToMap(Marker.Position))<FMath::Square(Threshold))
+  { const FGuid Id=Marker.Id;Map->RemoveMapMarker(Id);return; }
+ Map->AddMapMarker(UV);
+}
+
 FReply UBBSBWorldMapWidget::NativeOnKeyDown(const FGeometry& G,const FKeyEvent& Event)
 {
- if(bFullMap)
+ if (!bFullMap || !Map) return Super::NativeOnKeyDown(G,Event);
+ const FKey Key=Event.GetKey();
+ NoteMapInput(Key);
+ if (Key==EKeys::M || Key==EKeys::Escape || Key==BBSBGamepad::Cancel() || Key==BBSBGamepad::Map)
+ { Map->CloseMap();return FReply::Handled(); }
+ if (Key==EKeys::Add || Key==EKeys::Equals || Key==BBSBGamepad::Primary) { ZoomBy(1.25f);return FReply::Handled(); }
+ if (Key==EKeys::Subtract || Key==EKeys::Hyphen || Key==BBSBGamepad::Secondary) { ZoomBy(.8f);return FReply::Handled(); }
+ if (Key==EKeys::Zero || Key==EKeys::NumPadZero || Key==EKeys::Gamepad_LeftShoulder) { ResetView();return FReply::Handled(); }
+ if (Key==EKeys::Home || Key==BBSBGamepad::PrecisionWalk) { CenterOnPlayer();return FReply::Handled(); }
+ if (Key==EKeys::Gamepad_DPad_Up || Key==EKeys::Gamepad_DPad_Down)
+ { SelectPadTravelPoint(Key==EKeys::Gamepad_DPad_Up ? -1 : 1);return FReply::Handled(); }
+ if (Key==BBSBGamepad::Confirm())
  {
-  const auto Key=Event.GetKey();
-  if(Key==EKeys::M || Key==EKeys::Escape || Key==EKeys::Gamepad_FaceButton_Right) { if(Map)Map->CloseMap();return FReply::Handled(); }
-  if(Key==EKeys::Add || Key==EKeys::Equals) { ZoomBy(1.25f);return FReply::Handled(); }
-  if(Key==EKeys::Subtract || Key==EKeys::Hyphen) { ZoomBy(.8f);return FReply::Handled(); }
-  if(Key==EKeys::Zero || Key==EKeys::NumPadZero) { ResetView();return FReply::Handled(); }
-  if(Key==EKeys::Home) { CenterOnPlayer();return FReply::Handled(); }
+  if (!Event.IsRepeat())
+   if (auto* Point=PadSelectedPoint.Get(); Point && Map->IsPointAvailable(Point)) Map->TravelTo(Point);
+  return FReply::Handled();
+ }
+ if (Key==BBSBGamepad::Interact || Key==BBSBGamepad::Inventory)
+ {
+  if (!Event.IsRepeat())
+  {
+   if (Key==BBSBGamepad::Interact) ToggleMarker(ViewCenterUV);
+   else Map->PingMapLocation(ViewCenterUV);
+  }
+  return FReply::Handled();
  }
  return Super::NativeOnKeyDown(G,Event);
 }
+
+FReply UBBSBWorldMapWidget::NativeOnAnalogValueChanged(const FGeometry& G,const FAnalogInputEvent& Event)
+{
+ const FKey Key=Event.GetKey();
+ if (!bFullMap || (Key!=EKeys::Gamepad_LeftX && Key!=EKeys::Gamepad_LeftY))
+  return Super::NativeOnAnalogValueChanged(G,Event);
+ const double Value=Event.GetAnalogValue();
+ const double Panned=FMath::Sign(Value)*FMath::Clamp((FMath::Abs(Value)-.2)/.8,0.,1.);
+ if (Key==EKeys::Gamepad_LeftX) PadPan.X=Panned;
+ else PadPan.Y=-Panned;
+ if (Panned!=0. && !BBSBGamepad::IsActive(GetOwningPlayer())) NoteMapInput(Key);
+ return FReply::Handled();
+}
+
+void UBBSBWorldMapWidget::NativeTick(const FGeometry& G,float DeltaTime)
+{
+ Super::NativeTick(G,DeltaTime);
+ if (bFullMap && Map && HasUserFocus(GetOwningPlayer()) && !PadPan.IsNearlyZero())
+ {
+  bFollowPlayer=false;
+  ViewCenterUV+=PadPan.GetClampedToMaxSize(1.)*(FMath::Min(DeltaTime,.05f)*.7f/Zoom);
+  ClampCenter();
+  InvalidateLayoutAndVolatility();
+ }
+}
+
 FReply UBBSBWorldMapWidget::NativeOnMouseButtonDown(const FGeometry& G,const FPointerEvent& Event)
 {
  if(!bFullMap || !Map)return FReply::Unhandled();
  Pointer=G.AbsoluteToLocal(Event.GetScreenSpacePosition());
  const auto Button=Event.GetEffectingButton();
+ NoteMapInput(Button);
  if(Button==EKeys::RightMouseButton || Button==EKeys::MiddleMouseButton)
  {
   if(InMapRect(Pointer,MapAt,MapSize))
   {
    const FVector2D UV=ViewMinimum()+(Pointer-MapAt)/MapSize/Zoom;
-   bool Removed=false;
-   if(Button==EKeys::RightMouseButton)for(const auto& M:Map->UserMarkers)if(M.Level==Map->AnnotationLevel() && FVector2D::Distance(Pointer,MapAt+(Map->WorldToMap(M.Position)-ViewMinimum())*Zoom*MapSize)<14*PaintScale)
-   { const FGuid Id=M.Id;Removed=Map->RemoveMapMarker(Id);break; }
-   if(!Removed) { if(Button==EKeys::RightMouseButton)Map->AddMapMarker(UV);else Map->PingMapLocation(UV); }
+   if(Button==EKeys::RightMouseButton)ToggleMarker(UV);
+   else Map->PingMapLocation(UV);
   }
   return FReply::Handled();
  }
@@ -204,6 +291,7 @@ FReply UBBSBWorldMapWidget::NativeOnMouseButtonDown(const FGeometry& G,const FPo
 FReply UBBSBWorldMapWidget::NativeOnMouseMove(const FGeometry& G,const FPointerEvent& Event)
 {
  Pointer=G.AbsoluteToLocal(Event.GetScreenSpacePosition());
+ if (bFullMap && BBSBGamepad::IsActive(GetOwningPlayer()) && !Event.GetCursorDelta().IsNearlyZero()) NoteMapInput(EKeys::MouseX);
  if(bPanPending)
  {
   if((Pointer-DragStart).Size()>4*PaintScale)bDragging=true;
@@ -223,6 +311,7 @@ FReply UBBSBWorldMapWidget::NativeOnMouseButtonUp(const FGeometry& G,const FPoin
 FReply UBBSBWorldMapWidget::NativeOnMouseWheel(const FGeometry& G,const FPointerEvent& Event)
 {
  if(!bFullMap)return FReply::Unhandled();Pointer=G.AbsoluteToLocal(Event.GetScreenSpacePosition());
+ NoteMapInput(EKeys::MouseWheelAxis);
  if(InMapRect(Pointer,MapAt,MapSize)) { bFollowPlayer=false;ZoomAtViewport(Zoom*FMath::Pow(1.25f,FMath::Clamp(Event.GetWheelDelta(),-4.f,4.f)),(Pointer-MapAt)/MapSize); }
  return FReply::Handled();
 }

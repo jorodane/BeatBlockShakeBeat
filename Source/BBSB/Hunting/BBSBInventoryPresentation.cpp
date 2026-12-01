@@ -1,4 +1,6 @@
 #include "Hunting/BBSBInventoryWidget.h"
+#include "Input/BBSBGamepad.h"
+#include "UI/BBSBInputGlyph.h"
 #include "Hunting/BBSBHunting.h"
 #include "Hunting/BBSBEquipmentGrowth.h"
 #include "Hunting/BBSBInventoryTheme.h"
@@ -94,7 +96,16 @@ int32 UBBSBInventoryWidget::NativePaint(const FPaintArgs& Args,const FGeometry& 
  }
  else PaintGrowthPanel(G,E,Layer+12);
  const bool GrowthMessage=!GrowthNotice.IsEmpty() && GetWorld()->GetRealTimeSeconds()<GrowthNoticeUntil;
- D.Text(GrowthMessage ? GrowthNotice:TEXT("클릭 집기/놓기 · 우클릭 취소"),L.Panel+FVector2D(20*S,L.Size.Y-43*S),GrowthMessage ? 9:10,GrowthMessage ? D.Accent():D.Faint(),15);D.Text(TEXT("Tab 닫기 · E 전환 · F 상호작용"),L.Panel+FVector2D(20*S,L.Size.Y-24*S),9,D.Faint(),15);
+ const auto* PC=GetOwningPlayer();
+ const bool bPad=BBSBGamepad::IsActive(PC);
+ const auto Legend=[&](const FKey& Key){ return BBSBInputGlyph::KeyLegend(PC,Key).ToString(); };
+ const FString Gesture=bPad ? FString::Printf(TEXT("방향 패드 선택  ·  %s 집기/놓기  ·  %s 취소"),
+  *Legend(BBSBGamepad::Confirm()), *Legend(BBSBGamepad::Cancel())) : TEXT("클릭 집기/놓기 · 우클릭 취소");
+ const FString Controls=bPad ? FString::Printf(TEXT("%s/%s 탭  ·  %s 정렬  ·  %s 닫기"),
+  *Legend(EKeys::Gamepad_LeftShoulder), *Legend(EKeys::Gamepad_RightShoulder), *Legend(BBSBGamepad::Interact),
+  *Legend(BBSBGamepad::Inventory)) : TEXT("Tab 닫기 · E 전환 · F 상호작용");
+ D.Text(GrowthMessage ? GrowthNotice:Gesture,L.Panel+FVector2D(20*S,L.Size.Y-43*S),GrowthMessage ? 9:10,GrowthMessage ? D.Accent():D.Faint(),15);
+ D.Text(Controls,L.Panel+FVector2D(20*S,L.Size.Y-24*S),9,D.Faint(),15);
  auto* Player=Cast<ABBSBCharacter>(GetOwningPlayerPawn());auto* Growth=Player ? Player->EquipmentGrowth.Get():nullptr;
  const auto* Held=Hunting->FindOwnedEntry(HeldId);const auto* Module=Growth ? Growth->ModuleDefinition(HeldModule):nullptr;
  if(HasCarriedItem())

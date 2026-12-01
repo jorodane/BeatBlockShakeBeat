@@ -163,13 +163,13 @@ UBBSBGrabbable::UBBSBGrabbable()
 {
  bUseBunniarAttachment = true;
  InteractType = TEXT("Grab");
- UnavailableText = NSLOCTEXT("BBSBInteraction", "GrabUnavailable", "조금 떨어져서 옮기기");
+ UnavailableText = NSLOCTEXT("BBSBInteraction", "GrabUnavailable", "지금은 옮길 수 없습니다.");
 }
 
 bool UBBSBGrabbable::CanInteract_Implementation(ACharacter* Character) const
 {
- const auto* Carry = Cast<ABBSBCarryObject>(GetOwner());
- return Carry && (Carry->bCarried ? Carry->CarryingCharacter() == Character : Carry->CanBeCarriedBy(Character));
+ const auto* Carry = FBBSBCarryMotion::Find(GetOwner());
+ return Carry && (Carry->IsCarried() ? Carry->CarryingCharacter() == Character : Carry->CanBeCarriedBy(Character));
 }
 
 void UBBSBGrabbable::BeginGrab()

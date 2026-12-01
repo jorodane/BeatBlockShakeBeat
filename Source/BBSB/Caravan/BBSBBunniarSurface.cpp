@@ -1,4 +1,5 @@
 #include "Caravan/BBSBBunniarSurface.h"
+#include "Input/BBSBGamepad.h"
 #include "UI/BBSBGuides.h"
 #include "Hunting/BBSBHunting.h"
 #include "Hunting/BBSBLootPickup.h"
@@ -137,11 +138,11 @@ void ABBSBBunniarCompanion::ApplySurfaceCameraBlend(float DeltaTime,FMinimalView
 bool ABBSBBunniarCompanion::CanMaintainSurfaceAttachment() const
 {
  auto* Player=Cast<ABBSBCharacter>(UGameplayStatics::GetPlayerCharacter(this,0));
- const auto* Enemy=IsValid(SurfaceComponent) ? Cast<ABBSBInkEnemy>(SurfaceComponent->GetOwner()):nullptr;
+ const auto* Carry=IsValid(SurfaceComponent) ? FBBSBCarryMotion::Find(SurfaceComponent->GetOwner()):nullptr;
+ const auto* Enemy=!Carry && IsValid(SurfaceComponent) ? Cast<ABBSBInkEnemy>(SurfaceComponent->GetOwner()):nullptr;
  if(!Player || !Player->FieldActions || !Player->Combat || (Enemy && Enemy->bDefeated)) return false;
  if (!BBSBBunniarSurface::CanUse(SurfaceRecipient.Get(), Player)) return false;
- if(const auto* Prop=IsValid(SurfaceComponent) ? Cast<ABBSBCarryObject>(SurfaceComponent->GetOwner()):nullptr;
-  Prop && (Prop->bBroken || !SurfaceComponent->IsQueryCollisionEnabled()))return false;
+ if(Carry && (Carry->IsBroken() || !SurfaceComponent->IsQueryCollisionEnabled()))return false;
  // Interactive props use their current physical contact, just like ordinary surfaces.
  // The handler actor may be far away from the door leaf or ladder being dragged.
  if(!bWireAnchored && IsValid(SurfaceComponent))
@@ -335,8 +336,8 @@ bool ABBSBBunniarCompanion::TraceSurfaceTravel(FVector From,FVector To,float Rad
  // After contact, the carried body owns the swept movement. Its own moving
  // contact must never be mistaken for a new obstacle that releases the hold.
  if(bSurfaceAttached && bSurfaceArrived && IsValid(SurfaceComponent))
-  if(const auto* Prop=Cast<ABBSBCarryObject>(SurfaceComponent->GetOwner());Prop && Prop->bCarried)
-  { Query.AddIgnoredActor(Prop);if(Prop->GetOwner())Query.AddIgnoredActor(Prop->GetOwner()); }
+  if(const auto* Prop=FBBSBCarryMotion::Find(SurfaceComponent->GetOwner());Prop && Prop->IsCarried())
+  { auto* Actor=Prop->GetActor();Query.AddIgnoredActor(Actor);if(Actor->GetOwner())Query.AddIgnoredActor(Actor->GetOwner()); }
  for(int32 Attempt=0;Attempt<32;++Attempt)
  {
   if(!GetWorld()->SweepSingleByChannel(Hit,From,To,FQuat::Identity,ECC_Visibility,FCollisionShape::MakeSphere(Radius),Query))return false;
@@ -346,7 +347,7 @@ bool ABBSBBunniarCompanion::TraceSurfaceTravel(FVector From,FVector To,float Rad
   if(Component && Component->GetCollisionEnabled()==ECollisionEnabled::QueryOnly &&
      Component->GetCollisionResponseToChannel(ECC_Pawn)==ECR_Ignore && Component->GetCollisionResponseToChannel(ECC_Camera)==ECR_Ignore)
   {
-   const auto* Carry=Cast<ABBSBCarryObject>(Component->GetOwner());
+   const auto* Carry=FBBSBCarryMotion::Find(Component->GetOwner());
    if(!Carry || Carry->CarrySurfaceComponent()!=Component) { Query.AddIgnoredComponent(Component);continue; }
   }
   return true;
@@ -453,8 +454,8 @@ bool ABBSBBunniarCompanion::HandleEquipmentGesture(EBBSBFieldGesture Gesture,int
  if (!Player || Player->FieldActions->InteractionEquipment()!=this || Player->Combat->IsStageLocked() || Player->FieldActions->bEquipmentInputBlocked) return false;
  if(Player->Traversal && Player->Traversal->IsWireTraversalActive()) return true;
  if(bSurfaceTargetPending && Channel==1)return true;
- auto* Object=bSurfaceAttached && IsValid(SurfaceComponent) ? Cast<ABBSBCarryObject>(SurfaceComponent->GetOwner()):nullptr;
- if (Channel == 1 && Object && Object->bCarried) return true;
+ auto* Object=bSurfaceAttached && IsValid(SurfaceComponent) ? FBBSBCarryMotion::Find(SurfaceComponent->GetOwner()):nullptr;
+ if (Channel == 1 && Object && Object->IsCarried()) return true;
  if (Initial && Gesture==EBBSBFieldGesture::Beat)
  {
   if (Channel==0) { if(!AttachFromCursor()) return false; }
@@ -492,7 +493,7 @@ bool ABBSBBunniarCompanion::BeginInteractionFlight(const FHitResult& Hit,APlayer
  AActor* Handler=BBSBBunniarSurface::Resolve(Hit.GetActor());if(!Handler)Handler=Cast<ABBSBInkEnemy>(Hit.GetActor());
  if(!Player || !IsValid(Component) || !IsValid(Handler))return false;
  if (!BBSBBunniarSurface::CanUse(Handler, Player)) return false;
- const auto* Prop=Cast<ABBSBCarryObject>(Hit.GetActor());if(Prop && !Prop->CanBeCarriedBy(Player))return false;
+ const auto* Prop=FBBSBCarryMotion::Find(Hit.GetActor());if(Prop && !Prop->CanBeCarriedBy(Player))return false;
  ClearInteractionFlight();SurfaceRecipient.Reset();
  PendingSurfaceComponent=Component;PendingSurfaceHandler=Handler;
  PendingLocalPoint=Component->GetComponentTransform().InverseTransformPosition(Hit.ImpactPoint);
@@ -501,7 +502,7 @@ bool ABBSBBunniarCompanion::BeginInteractionFlight(const FHitResult& Hit,APlayer
  if(PC->GetViewTarget()==Player && Player->GetFollowCamera()->IsActive())Eye=Player->GetFollowCamera()->GetComponentLocation();
  if(PC->GetViewTarget()==Player && Player->GetFollowCamera()->IsActive())View=Player->GetFollowCamera()->GetComponentRotation();
  FVector Ray=View.Vector(),MouseOrigin,MouseRay;
- if(PC->bShowMouseCursor && PC->DeprojectMousePositionToWorld(MouseOrigin,MouseRay))Ray=MouseRay.GetSafeNormal();
+ if(BBSBGamepad::UsesMouseAim(PC) && PC->DeprojectMousePositionToWorld(MouseOrigin,MouseRay))Ray=MouseRay.GetSafeNormal();
  PendingHoldDistance=Prop ? FVector::Distance(Eye,Hit.ImpactPoint):-1.f;
  PendingHoldOffset=Prop ? View.UnrotateVector(Hit.ImpactPoint-Eye-Ray*PendingHoldDistance):FVector::ZeroVector;
  PendingStartedAt=PendingProgressAt=GetWorld()->GetTimeSeconds();PendingProgressPosition=GetActorLocation();
@@ -519,7 +520,7 @@ void ABBSBBunniarCompanion::UpdateInteractionFlight(bool Initial)
   Player->FieldActions->InteractionEquipment()!=this || (!Initial && !Player->FieldActions->IsGestureChannelHeld(0)) ||
   !IsValid(Component) || !Component->IsQueryCollisionEnabled() || !IsValid(Handler)) { ReleaseSurface();return; }
  AActor* Physical=Component->GetOwner();
- const auto* Prop=Cast<ABBSBCarryObject>(Physical);const auto* Enemy=Cast<ABBSBInkEnemy>(Physical);
+ const auto* Prop=FBBSBCarryMotion::Find(Physical);const auto* Enemy=Prop ? nullptr:Cast<ABBSBInkEnemy>(Physical);
  if((Prop && !Prop->CanBeCarriedBy(Player)) || (Enemy && Enemy->bDefeated) ||
   (Enemy ? Physical:BBSBBunniarSurface::Resolve(Physical))!=Handler || !BBSBBunniarSurface::CanUse(Handler, Player)) { ReleaseSurface();return; }
  const FVector Point=Component->GetComponentTransform().TransformPosition(PendingLocalPoint);
@@ -532,7 +533,7 @@ void ABBSBBunniarCompanion::UpdateInteractionFlight(bool Initial)
  const float ClickDistance=PendingHoldDistance;const FVector ClickOffset=PendingHoldOffset;
  if(AttachToHit(Hit,PC))
  {
-  if(auto* Carry=Cast<ABBSBCarryObject>(Physical);Carry && ClickDistance>=0)Carry->PreserveCarryClick(ClickDistance,ClickOffset);
+  if(auto* Carry=FBBSBCarryMotion::Find(Physical);Carry && ClickDistance>=0)Carry->PreserveCarryClick(ClickDistance,ClickOffset);
   ClearInteractionFlight();return;
  }
  // A blocked send retains the original component and local contact, even if
@@ -569,9 +570,10 @@ bool ABBSBBunniarCompanion::AttachToHit(FHitResult Hit,APlayerController* PC)
  FRotator View=PC->GetControlRotation();
  if(Player->FieldActions->bBunniarShortcutActive && (!IsValid(Hit.GetActor()) || !BBSBBunniarSurface::Resolve(Hit.GetActor())))return false;
  // A moving-base dependency must never point back to its rider through carry/camera ticks.
- if(const auto* Prop=Cast<ABBSBCarryObject>(Hit.GetActor());Prop && !Prop->CanBeCarriedBy(Player))return false;
+ const auto* Carry=FBBSBCarryMotion::Find(Hit.GetActor());
+ if(Carry && !Carry->CanBeCarriedBy(Player))return false;
  UPrimitiveComponent* TargetComponent=Hit.GetComponent();
- const auto* Enemy=Cast<ABBSBInkEnemy>(Hit.GetActor());
+ const auto* Enemy=Carry ? nullptr:Cast<ABBSBInkEnemy>(Hit.GetActor());
  if(Enemy)
  {
   if(Enemy->bDefeated) return false;
@@ -585,7 +587,7 @@ bool ABBSBBunniarCompanion::AttachToHit(FHitResult Hit,APlayerController* PC)
  {
   // A falling selected body can overlap the companion between physics ticks.
   // Genuine contact is a successful catch, while other geometry still blocks it.
-  if(!Cast<ABBSBCarryObject>(Requested.GetActor()) || !HasSurfaceContact(TargetComponent))return false;
+  if(!FBBSBCarryMotion::Find(Requested.GetActor()) || !HasSurfaceContact(TargetComponent))return false;
   Hit=Requested;
  }
  FVector Up=FVector::VectorPlaneProject(FVector::UpVector,Hit.ImpactNormal).GetSafeNormal();
@@ -600,7 +602,7 @@ bool ABBSBBunniarCompanion::AttachToHit(FHitResult Hit,APlayerController* PC)
  SurfaceLocalFrame=FTransform(Rotation,Hit.ImpactPoint).GetRelativeTransform(SurfaceComponent->GetComponentTransform());
  SurfacePoint=Hit.ImpactPoint; SurfaceNormal=Hit.ImpactNormal; DragPixels=FVector2D::ZeroVector;
  SurfaceTransitFrom=GetActorTransform(); SurfaceTransitAt=GetWorld()->GetTimeSeconds(); SurfaceArrivalAlpha=0; bSurfaceReturning=false; bSurfaceArrived=false; bSurfaceAttached=true;
- Player->FieldActions->SetEquipmentPointerCapture(!Enemy && !Cast<ABBSBCarryObject>(Hit.GetActor()) && !Cast<ABBSBInteractionNPC>(Hit.GetActor()) && (!IsPlainSurfaceAttached() || bEnableSurfaceCameraFocus));
+ Player->FieldActions->SetEquipmentPointerCapture(!Enemy && !Carry && !Cast<ABBSBInteractionNPC>(Hit.GetActor()) && (!IsPlainSurfaceAttached() || bEnableSurfaceCameraFocus));
  if(AActor* Target=SurfaceComponent->GetOwner();Target && !Enemy && !BBSBBunniarSurface::Resolve(Target)) LockSurfaceView(PC);
  Player->FieldActions->EquipmentPointerMotion.BindUObject(this,&ABBSBBunniarCompanion::HandleSurfaceDrag);
  SurfaceRecipient=BBSBBunniarSurface::Resolve(SurfaceComponent->GetOwner());
@@ -652,13 +654,9 @@ void ABBSBBunniarCompanion::UpdateAimFollowing()
   // and arrival callbacks stay uncommitted until the real contact is reachable.
   if(!Reachable && CanApproachFromRest(Requested))Hit=Requested;
  }
- if(HasHit)
+ if(Reachable && Player->Hunting->TryBeginCollection(true) && Player->Hunting->bCollectionHeld)
  {
-  if(auto* Loot=Cast<ABBSBLootPickup>(Hit.GetActor());Loot && Loot->IsAvailable() && Reachable)
-  {
-   if(Player->Hunting->TryBeginCollection(true) && Player->Hunting->bCollectionHeld)
-   { bAimFollowing=bSurfaceAttached=bAirHovering=false;SurfaceComponent=nullptr;return; }
-  }
+  bAimFollowing=bSurfaceAttached=bAirHovering=false;SurfaceComponent=nullptr;return;
  }
  const FVector Face=AnimationSet ? AnimationSet->FaceDirection.GetSafeNormal():FVector::RightVector;
  const FQuat Model=FRotationMatrix::MakeFromXZ(Visual->GetRelativeTransform().TransformVectorNoScale(Face),Visual->GetRelativeTransform().TransformVectorNoScale(FVector::UpVector)).ToQuat();
@@ -716,7 +714,7 @@ void ABBSBBunniarCompanion::HandleSurfaceDrag(FVector2D Delta)
  if (bAimFollowing || !bSurfaceAttached || !IsValid(SurfaceComponent) || Delta.IsNearlyZero()) return;
  if(!CanMaintainSurfaceAttachment()) { ReleaseSurface();return; }
  if(auto* G=UBBSBGuideSubsystem::Get(this))G->NotifySurfaceMotion(Delta);
- if(auto* Object=Cast<ABBSBCarryObject>(SurfaceComponent->GetOwner())) { Object->MoveFromPointer(Delta);return; }
+ if(auto* Object=FBBSBCarryMotion::Find(SurfaceComponent->GetOwner())) { Object->MoveFromPointer(Delta);return; }
  DragPixels+=Delta;
  if (AActor* Target = SurfaceRecipient.Get(); IsValid(Target))
  {

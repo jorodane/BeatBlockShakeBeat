@@ -1,4 +1,6 @@
-﻿#include "Interaction/BBSBInteraction.h"
+#include "Interaction/BBSBInteraction.h"
+#include "Interaction/BBSBDialogueText.h"
+#include "UI/BBSBPlayerPreferences.h"
 #include "Hunting/BBSBHUDTypography.h"
 #include "CanvasItem.h"
 #include "Engine/Canvas.h"
@@ -105,9 +107,14 @@ void UBBSBInteractionComponent::UpdatePresentation(float DT,bool bImmediate,bool
   ActiveSpeaker==EBBSBDialogueSpeaker::Bunniar ? 0.f:1.f,ActiveSpeaker==EBBSBDialogueSpeaker::Partner ? 0.f:1.f);
  if(bImmediate) { PresentationElapsed=BubbleRevealElapsed=0;PortraitLowering=Lower;return; }
  if(bNewSpeaker)BubbleRevealElapsed=0;
- const float Before=PresentationElapsed;PresentationElapsed+=FMath::Max(0.f,DT);
+ const float Before=PresentationElapsed;
+ const float PreviousBubbleTime=BubbleRevealElapsed;
+ PresentationElapsed+=FMath::Max(0.f,DT);
  // Count only the part of a frame after all portraits have finished arriving.
  BubbleRevealElapsed+=FMath::Max(0.f,PresentationElapsed-PresentationIntroSeconds())-FMath::Max(0.f,Before-PresentationIntroSeconds());
+ SyncDialogueText(false);
+ const float TextDelay=FMath::Max(.05f,BubbleGrowSeconds)*.6f;
+ DialogueText->Tick(FMath::Max(0.f,BubbleRevealElapsed-TextDelay)-FMath::Max(0.f,PreviousBubbleTime-TextDelay));
  PortraitLowering=FMath::Lerp(PortraitLowering,Lower,1.f-FMath::Exp(-FMath::Max(0.f,DT)*18.f));
 }
 
@@ -155,16 +162,10 @@ void UBBSBInteractionComponent::DrawDialogue(AHUD* HUD,UCanvas* Canvas) const
  const float Reveal=BubbleRevealProgress();if(Reveal<.02f)return;
 
  const float X=310*S,Width=W-X-245*S,Padding=32*S,LineHeight=32*S,Pixels=22*S;
- const FSlateFontInfo Font=BBSBHUDTypography::NumberFont(Pixels);TArray<FString> Rows;FString Row;
- for(TCHAR Character:DisplayedLine())
- {
-  if(Character=='\r')continue;
-  if(Character=='\n') { Rows.Add(Row);Row.Reset();continue; }
-  if(!Row.IsEmpty() && Measure->Measure(Row+FString::Chr(Character),Font).X>Width-Padding*2) { Rows.Add(Row);Row.Reset(); }
-  if(Row.IsEmpty() && Character==' ')continue;Row.AppendChar(Character);
- }
- if(!Row.IsEmpty() || Rows.IsEmpty())Rows.Add(Row);
- const float Height=FMath::Max(170*S,90*S+Rows.Num()*LineHeight),Y=H-Height-30*S;
+ if (!DialogueText) return;
+ const FSlateFontInfo Font=BBSBHUDTypography::NumberFont(Pixels);
+ const auto& Rows=DialogueText->Layout(*Measure,Font,FMath::Max(64.f,Width-Padding*2));
+ const float Height=FMath::Max(140*S,72*S+Rows.Num()*LineHeight),Y=H-Height-30*S;
  TArray<FVector2D> Body={{X+12*S,Y+17*S},{X+Width-28*S,Y-12*S},{X+Width+9*S,Y+Height-23*S},{X+Width-30*S,Y+Height+8*S},{X+28*S,Y+Height-7*S},{X-6*S,Y+Height-34*S}};
 
  // Splice the pointer into the actual body edge. A single silhouette avoids
@@ -209,8 +210,23 @@ void UBBSBInteractionComponent::DrawDialogue(AHUD* HUD,UCanvas* Canvas) const
  FillPolygon(Canvas,Polygon(NameTag,ShadowOffset),Shadow);Shape(NameTag);Text(Name,Ink,X+39*S,NameTextY,18*S);
  const FVector2D RuleStart=Transform(FVector2D(X+Padding,Y+36*S)),RuleEnd=Transform(FVector2D(X+Width-Padding,Y+26*S));
  HUD->DrawLine(RuleStart.X,RuleStart.Y,RuleEnd.X,RuleEnd.Y,Rose,1.5*S*Reveal);
- for(int32 I=0;I<Rows.Num();++I)Text(Rows[I],Ink,X+Padding,Y+49*S+I*LineHeight,Pixels);
- Text(TEXT("Enter / 클릭 / F   다음"),FLinearColor(.22f,.16f,.20f),X+Padding,H-62*S,12*S);
- const FString Close=TEXT("Backspace   닫기");const float CloseWidth=Measure->Measure(Close,BBSBHUDTypography::NumberFont(12*S)).X;
- Text(Close,FLinearColor(.22f,.16f,.20f),X+Width-Padding-CloseWidth,H-62*S,12*S);
+ const float HopSeconds=FMath::Max(.05f,DialogueCharacterHopSeconds);
+ for(int32 I=0;I<Rows.Num();++I)
+ {
+  const auto& Row=Rows[I];
+  const float Baseline=Y+49*S+I*LineHeight;
+  int32 SettledEnd=0;
+  for (const auto& Glyph : Row.Glyphs)
+  {
+   const float Age=DialogueText->GlyphAge(Glyph.Order,BBSBPlayerPreferences::DialogueRate(DialogueCharactersPerSecond));
+   if (Age < 0.f) break;
+   if (Age >= HopSeconds) SettledEnd=Glyph.End;
+   else
+   {
+    const float Rise=FMath::Sin(PI*Age/HopSeconds)*FMath::Max(0.f,DialogueCharacterHop)*S;
+    Text(Row.Text.Mid(Glyph.Start,Glyph.End-Glyph.Start),Ink,X+Padding+Glyph.X,Baseline-Rise,Pixels);
+   }
+  }
+  if (SettledEnd > 0) Text(Row.Text.Left(SettledEnd),Ink,X+Padding,Baseline,Pixels);
+ }
 }

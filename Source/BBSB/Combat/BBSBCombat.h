@@ -237,7 +237,7 @@ private:
 	FBBSBParryInput Inputs[4];
 	FBBSBParryTimingHistory TimingHistory;
 	void SyncTimingCoach();
-	bool bDownS=false, bDownX=false;
+ bool bPadTargetSwitchArmed=true;
 	TSet<int32> RewardedEncounters;
  /** Only field-bullet contacts share a short damage grace; fired shots keep moving through it. */
  UPROPERTY(EditAnywhere,Category="BBSB|Field bullets",meta=(ClampMin="0",ClampMax="2",Units="s")) float FieldHitGraceSeconds=.45f;
@@ -254,9 +254,9 @@ private:
 	TWeakObjectPtr<ABBSBInkEnemy> PracticeFocus;
 	double PracticeFocusUntil=-100;
 	void BindControls();
-	void UpDown(); void UpUp(); void RightDown(); void RightUp();
-	void DownSDown(); void DownSUp(); void DownXDown(); void DownXUp();
-	void LeftDown(); void LeftUp(); void PreviousTarget(); void NextTarget();
+ void ReleaseBoundDefense(int32 Direction);
+ void TickPadTargetSwitch();
+ void PreviousTarget(); void NextTarget();
 	void NextExperiment();
 	void NextCameraExperiment();
 	void NextFeedbackExperiment();

@@ -82,7 +82,7 @@ namespace
    if(!Pawn->GetCharacterMovement() || Pawn->GetCharacterMovement()->MovementMode==MOVE_None)return nullptr;
    if(const auto* PC=Cast<APlayerController>(Pawn->GetController());PC && PC->IsMoveInputIgnored())return nullptr;
   }
-  if(const auto* Carry=Cast<ABBSBCarryObject>(Owner);Carry && Carry->bCarried)return nullptr;
+  if(const auto* Carry=FBBSBCarryMotion::Find(Owner);Carry && Carry->IsCarried())return nullptr;
   // Authored mechanisms are constrained by their own tracks, rather than loose props.
   if(Owner->ActorHasTag(TEXT("BBSBPhysicalInteraction")))return nullptr;
   auto* Root=Owner->GetRootComponent();
@@ -103,7 +103,7 @@ namespace
      if(IsValid(Housing) && Housing->GetMobility()==EComponentMobility::Static && !Housing->IsSimulatingPhysics())Query.AddIgnoredComponent(Housing);
     for(auto* Actor:Part->GetMoveIgnoreActors())if(IsValid(Actor))Query.AddIgnoredActor(Actor);
     for(auto* Component:Part->GetMoveIgnoreComponents())if(IsValid(Component))Query.AddIgnoredComponent(Component);
-    const auto* Carry=Cast<ABBSBCarryObject>(Part->GetOwner());const bool ExactCarry=Carry && Part==Carry->Body;
+    const auto* Carry=FBBSBCarryMotion::Find(Part->GetOwner());const bool ExactCarry=Carry && Part==Carry->PhysicsBody();
     TArray<FShape> Geometry;
     if(ExactCarry)Geometry.Add({Part->GetComponentLocation(),Part->GetComponentQuat(),FCollisionShape()});else Shapes(Part,Geometry);
     for(const auto& Shape:Geometry)
@@ -166,8 +166,8 @@ namespace
     Reached=FMath::Lerp(Reached,Goal,Safe);
     if(!Blocked) { Reached=Goal;Finished=true;break; }
     // A held object's carrier is an obstacle, never a target of its push chain.
-    const auto* Held=Cast<ABBSBCarryObject>(Remainder[Index].Frame->GetOwner());
-    if(Held && Held->bCarried && Held->CarryingCharacter()==Hit.GetActor())break;
+    const auto* Held=FBBSBCarryMotion::Find(Remainder[Index].Frame->GetOwner());
+    if(Held && Held->IsCarried() && Held->CarryingCharacter()==Hit.GetActor())break;
     auto* Pushed=PushFrame(Hit.GetComponent());if(!Pushed || Stack.Contains(Pushed))break;
     FVector Delta=Remainder[Index].Delta*(1.f-Safe);
     if(Hit.bStartPenetrating)Delta-=Hit.Normal*(Hit.PenetrationDepth+Skin);
@@ -196,7 +196,7 @@ bool BBSBDragMotion::ClearPath(USceneComponent* Frame,const FVector& From,const 
   FCollisionQueryParams Query(SCENE_QUERY_STAT(BBSBFollowPose),false,Frame->GetOwner());
   for(auto* Actor:Part->GetMoveIgnoreActors())if(IsValid(Actor))Query.AddIgnoredActor(Actor);
   for(auto* Component:Part->GetMoveIgnoreComponents())if(IsValid(Component))Query.AddIgnoredComponent(Component);
-  if(const auto* Carry=Cast<ABBSBCarryObject>(Part->GetOwner());Carry && Part==Carry->Body)
+  if(const auto* Carry=FBBSBCarryMotion::Find(Part->GetOwner());Carry && Part==Carry->PhysicsBody())
   {
    FComponentQueryParams ComponentQuery;ComponentQuery.ShapeCollisionMask=0;static_cast<FCollisionQueryParams&>(ComponentQuery)=Query;TArray<FOverlapResult> Overlaps;
    if(Part->GetWorld()->ComponentOverlapMultiByChannel(Overlaps,Part,Part->GetComponentLocation()+Offset,Part->GetComponentQuat(),Part->GetCollisionObjectType(),ComponentQuery))return false;

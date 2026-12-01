@@ -1,4 +1,5 @@
 #include "BBSBFieldActions.h"
+#include "Input/BBSBGamepad.h"
 #include "Field/BBSBRepairTool.h"
 #include "Hunting/BBSBHunting.h"
 #include "Hunting/BBSBEquipmentGrowth.h"
@@ -348,7 +349,7 @@ bool UBBSBFieldActionComponent::StartPrototypeAttack(EBBSBFieldGesture G,int32 C
  A.bGlideAttack=GlideAttack;A.bSwordThrow=SwordThrow;A.GrowthSnapshot=Snapshot;
  if (Clip) { A.Motion=*Clip; A.bAuthoredMotion=true; }
  A.Target=bWeaponAimLocked ? LockedAimPoint : PrototypeWeapon==EBBSBPrototypeWeapon::Dagger ? FindPrototypeCursorPoint() : FindAimPoint();
- const auto* AimPC=Cast<APlayerController>(Character->GetController());const bool CursorCapture=AimPC && !bWeaponAimLocked && (AimPC->bShowMouseCursor || !C || (!C->HasTargetLock() && !C->IsStageLocked()));
+ const auto* AimPC=Cast<APlayerController>(Character->GetController());const bool CursorCapture=AimPC && !bWeaponAimLocked && (BBSBGamepad::UsesMouseAim(AimPC) || !C || (!C->HasTargetLock() && !C->IsStageLocked()));
  if(CursorCapture) { AActor* AimActor=nullptr;A.Target=FindPrototypeCursorPoint(&AimActor);A.AimActor=AimActor;if(AimActor)A.AimLocalPoint=AimActor->GetActorTransform().InverseTransformPosition(A.Target); }
  if (bWeaponAimLocked)
  {

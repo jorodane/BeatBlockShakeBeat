@@ -6,7 +6,10 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/MovementComponent.h"
 #include "Caravan/BBSBBunniarSurface.h"
+#include "Interaction/BBSBCarryMotion.h"
 #include "BBSBInteraction.generated.h"
+
+struct FKey;
 
 class ABBSBCharacter;
 class ACharacter;
@@ -22,6 +25,7 @@ class UAnimSequence;
 class UTexture2D;
 class UBBSBClimbable;
 class UBBSBGrabbable;
+class FBBSBDialogueText;
 
 UENUM(BlueprintType)
 enum class EBBSBDialogueSpeaker : uint8
@@ -117,12 +121,21 @@ public:
  /** Immediate cleanup for loads, combat/cinematic handoffs, and owner destruction. */
  UFUNCTION(BlueprintCallable,Category="Dialogue") void EndDialogue();
  UFUNCTION(BlueprintPure,Category="Dialogue") FString DisplayedLine() const;
+ UFUNCTION(BlueprintPure,Category="Dialogue|Presentation") FString RevealedDialogueLine() const;
+ UFUNCTION(BlueprintPure,Category="Dialogue|Presentation") bool IsDialogueLineComplete() const;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Dialogue|Presentation",meta=(ClampMin="10",ClampMax="100")) float DialogueCharactersPerSecond=38.f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Dialogue|Presentation",meta=(ClampMin="0",ClampMax="16")) float DialogueCharacterHop=6.f;
+ UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Dialogue|Presentation",meta=(ClampMin=".05",ClampMax=".4",Units="s")) float DialogueCharacterHopSeconds=.17f;
  UFUNCTION(BlueprintPure,Category="Dialogue") EBBSBDialogueSpeaker CurrentSpeaker() const;
  UFUNCTION(BlueprintPure,Category="Dialogue") EBBSBDialogueExpression CurrentExpression() const;
  UFUNCTION(BlueprintPure,Category="Dialogue") EBBSBDialogueExpression ExpressionForSpeaker(EBBSBDialogueSpeaker Speaker) const;
  UFUNCTION(BlueprintPure,Category="Dialogue") FText DisplayedSpeakerName() const;
  UFUNCTION(BlueprintPure,Category="Dialogue") UTexture2D* PortraitForSpeaker(EBBSBDialogueSpeaker Speaker) const;
  void DrawDialogue(AHUD* HUD,UCanvas* Canvas) const;
+ /** Play a short field line at the current companion without taking input. */
+ UFUNCTION(BlueprintCallable,Category="Bunniar|Dialogue") bool SpeakAsBunniar(FText Text,float Seconds=3.2f);
+ UFUNCTION(BlueprintPure,Category="Bunniar|Dialogue") FText ActiveBunniarSpeech() const;
+ void DrawBunniarSpeech(AHUD* HUD,UCanvas* Canvas) const;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Quick interaction") float QuickAimRadius=160;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Quick interaction") float QuickAimDegrees=8;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Quick interaction") float LockedFrontRange=600;
@@ -130,16 +143,20 @@ public:
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Quick interaction",meta=(ClampMin="100",ClampMax="600",Units="cm")) float NearbyFrontRange=320;
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Quick interaction",meta=(ClampMin="20",ClampMax="85",Units="deg")) float NearbyFrontDegrees=75;
  UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="Quick interaction") TObjectPtr<AActor> QuickFocusActor;
+ UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="Quick interaction") int32 QuickFocusLootId=INDEX_NONE;
  UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="Quick interaction") FText QuickFocusText;
  UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="Quick interaction") FText QuickFocusName;
+ UPROPERTY(Transient,VisibleAnywhere,BlueprintReadOnly,Category="Quick interaction") FText QuickFocusUnavailableReason;
  UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category="Quick interaction") TObjectPtr<UTexture2D> QuickFocusIcon;
  UPROPERTY(Transient, VisibleAnywhere, BlueprintReadOnly, Category="Quick interaction") bool bQuickFocusAvailable = false;
  UFUNCTION(BlueprintPure,Category="Quick interaction") bool IsQuickInteractable(AActor* Actor) const;
  UFUNCTION(BlueprintPure,Category="Quick interaction") FText QuickInteractionText(AActor* Actor) const;
  UFUNCTION(BlueprintPure,Category="Quick interaction") FText QuickInteractionName(AActor* Actor) const;
  UFUNCTION(BlueprintCallable,Category="Quick interaction") bool FindQuickInteraction(FHitResult& Hit) const;
+ bool FindQuickInteractionTarget(FHitResult& Hit,int32* OutLootId) const;
  void UpdateQuickInteraction();
  void RegisterInteractionCandidate(AActor* Actor);
+ const TSet<TWeakObjectPtr<AActor>>& GetInteractionCandidates() const { return InteractionCandidates; }
  const TSet<TWeakObjectPtr<UBBSBClimbable>>& GetClimbableCandidates() const { return ClimbableCandidates; }
  /** True when the current F target can also be used with a direct primary click. */
  UFUNCTION(BlueprintPure, Category="Quick interaction") bool CanUsePrimaryOnQuickFocus() const;
@@ -158,7 +175,13 @@ private:
  float FramingAspect=0;
  bool bFramingReady=false;
 
+ TSharedPtr<FBBSBDialogueText> DialogueText;
+ FText BunniarSpeech;
+ double SpeechStartedAt=0.,SpeechEndsAt=0.;
+ bool CanShowBunniarSpeech() const;
+ void SyncDialogueText(bool bRestart);
  void BindControls();
+ void HandleDialoguePadButton(FKey Key);
  void UpdateCamera();
  void UpdateSpeaker(float DT,bool bImmediate=false);
  void UpdatePresentation(float DT,bool bImmediate,bool bNewSpeaker);
@@ -240,7 +263,7 @@ class BBSB_API UBBSBCarryMovementComponent : public UMovementComponent
 
 /** Kinematic while held, physical after release. Throwing conserves measured recent motion. */
 UCLASS(Blueprintable)
-class BBSB_API ABBSBCarryObject : public AActor,public IBBSBBunniarSurface
+class BBSB_API ABBSBCarryObject : public AActor,public IBBSBBunniarSurface,public IBBSBCarryTarget
 {
  GENERATED_BODY()
 public:
@@ -291,11 +314,14 @@ public:
  UPROPERTY(VisibleAnywhere,BlueprintReadOnly,Category="Impact") float LastImpactDamage=0;
  UFUNCTION(BlueprintCallable,Category="Object") void ResetObject();
  UFUNCTION(BlueprintPure,Category="Carry") bool CanBeCarriedBy(const ACharacter* Player) const;
+ FText CarryUnavailableReason(const ACharacter* Player) const;
  /** Pointer selection follows the rendered mesh, independently of the physics pose. */
- virtual UPrimitiveComponent* CarrySurfaceComponent() const;
- virtual bool TraceCarryAim(FVector From,FVector To,FHitResult& Hit) const;
+ virtual UPrimitiveComponent* CarrySurfaceComponent() const override;
+ virtual bool TraceCarryAim(FVector From,FVector To,FHitResult& Hit) const override;
+ virtual FBBSBCarryMotion* GetCarryMotion() const override { return CarryMotion.Get(); }
+ FBBSBCarrySettings CarrySettingsSnapshot() const;
  void PreserveCarryClick(float Distance,FVector ViewOffset);
- bool HasCarryAttachment() const { return AttachedBuddy.IsValid(); }
+ bool HasCarryAttachment() const { return CarryMotion->HasCarryAttachment(); }
  const ACharacter* CarryingCharacter() const;
  /** A step crate becomes a solid platform only after its support and motion stay stable. */
  UPROPERTY(EditAnywhere,BlueprintReadWrite,Category="Step crate",meta=(ClampMin=".1",Units="s")) float StepSettleSeconds=.35f;
@@ -314,6 +340,7 @@ public:
  UFUNCTION(BlueprintPure,Category="Impact") float DamageForSpeed(float CentimetersPerSecond) const;
  UFUNCTION(BlueprintCallable,Category="Carry") bool ThrowForward();
  UFUNCTION(BlueprintPure, Category="Carry") TArray<FVector> ForwardThrowPreviewPath() const;
+ FBBSBCarryThrowPreview BuildForwardThrowPreview() const;
  bool BeginManipulation();
  void EndManipulation(bool bFlick);
  void MoveFromPointer(FVector2D Delta);
@@ -325,24 +352,10 @@ protected:
  virtual FVector AdvanceThrowVelocity(FVector Velocity, float DeltaSeconds) const;
 private:
  UPROPERTY(Transient) TObjectPtr<UBBSBCarryMovementComponent> HeldMovement;
- TWeakObjectPtr<ABBSBBunniarCompanion> AttachedBuddy;
- TWeakObjectPtr<ABBSBCharacter> CarryOwner;
- FVector CameraForward,CameraRight,PreviousPlayerPosition,PrePhysicsVelocity;
- FVector BlockedPlayerAnchor,BlockedObjectAnchor;
- FVector CameraLocalHoldOffset=FVector::ZeroVector;
- FVector CarryLocalGrabPoint=FVector::ZeroVector;
- FVector OrbitAxis=FVector::UpVector;
- TArray<FVector> FollowRoute;
- FVector FollowRouteGoal;
- FQuat FollowRouteRotation=FQuat::Identity;
- double NextFollowRouteAt=0,PickupStartedAt=-100;
- bool TryFollowRoute(FVector Target,const FHitResult& Hit,float Reach);
- float CarryReachLimit=0;
+ TUniquePtr<FBBSBCarryMotion> CarryMotion;
+ FVector PrePhysicsVelocity;
  ECollisionResponse NormalPawnResponse=ECR_Block,NormalCameraResponse=ECR_Block;
- FRotator FixedView;
  FTransform Home;
- struct FMotionSample { double Time; FVector Position; };
- TArray<FMotionSample> Motion;
  TMap<TWeakObjectPtr<UPrimitiveComponent>,double> Contacts;
  double PawnIgnoreUntil=-1,NextRecoveryCheck=0,LastRecoveryCheck=0;
  double NextStepSupportCheck=0;
@@ -355,19 +368,7 @@ private:
  bool PuzzlePlacementClear(const FTransform& Pose,bool IncludePlayer) const;
  bool PuzzleHasApproach(const FTransform& Pose) const;
  bool PuzzleVisibleToPlayer(const ABBSBCharacter* Player) const;
- bool GetCarryView(FVector& Location,FRotator& Rotation) const;
- bool GetCarryAim(FVector& Location,FRotator& Rotation,FVector& Direction) const;
- bool GetForwardThrowVelocity(FVector& Velocity) const;
- void CaptureHoldAnchor(bool bKeepPosition);
- void ReleaseWithVelocity(FVector Velocity);
- void MoveHeld(FVector Desired,float DT);
- float MoveCarrySwept(FVector Desired,FHitResult* BlockingHit=nullptr);
- FVector OrbitStep(FVector Target,FVector Center,float MaximumDistance,float MaximumAngle=PI);
- void UpdateCarryObstruction(bool bBlocked,ABBSBCharacter* Player);
- void ReleaseCarryBindings();
- void SampleMotion();
- FVector ReleaseVelocity();
- void Drop();
+ void ReleaseCarryPhysics(FVector Velocity);
  void BreakObject();
  UFUNCTION() void OnBodyHit(UPrimitiveComponent* Component,AActor* Other,UPrimitiveComponent* OtherComponent,FVector Impulse,const FHitResult& Hit);
 };

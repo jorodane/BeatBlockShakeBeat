@@ -129,7 +129,7 @@ private:
  void UpdateOccludedSilhouettes(bool Active);
  void UpdateFocusEdgePass();
  TWeakObjectPtr<UMeshComponent> SilhouettePlayerMesh;
- bool bSilhouetteActive=false,bSilhouetteEnding=false,bOriginalPlayerDepth=false,bAddedSilhouetteBlendable=false;
+ bool bSilhouetteActive=false,bSilhouetteEnding=false,bOriginalPlayerDepth=false;
  int32 OriginalPlayerStencil=0;
  UPROPERTY(Transient) TObjectPtr<UMaterialInterface> BoundSilhouetteMaterial;
  UPROPERTY(Transient) TObjectPtr<UMaterialInterface> BoundFocusEdgeMaterial;

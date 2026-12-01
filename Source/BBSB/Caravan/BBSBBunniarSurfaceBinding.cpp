@@ -1,4 +1,5 @@
 #include "Caravan/BBSBBunniarSurface.h"
+#include "Interaction/BBSBCarryMotion.h"
 #include "BBSBCharacter.h"
 #include "Interaction/BBSBInteraction.h"
 #include "Interaction/BBSBInteractable.h"
@@ -9,6 +10,7 @@
 AActor* BBSBBunniarSurface::Resolve(AActor* PhysicalActor)
 {
  if(!IsValid(PhysicalActor))return nullptr;
+ if (const auto* Carry=Cast<IBBSBCarryTarget>(PhysicalActor);Carry && !Carry->GetCarryMotion())return nullptr;
  if(PhysicalActor->Implements<UBBSBBunniarSurface>() || UBBSBInteractable::Find(PhysicalActor))return PhysicalActor;
  const auto* Binding=PhysicalActor->FindComponentByClass<UBBSBBunniarSurfaceBinding>();
  auto* Handler=Binding ? Binding->Handler.Get():nullptr;

@@ -1,4 +1,5 @@
 #include "Field/BBSBFieldActions.h"
+#include "Input/BBSBGamepad.h"
 #include "Combat/BBSBCombat.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -14,7 +15,7 @@ bool UBBSBFieldActionComponent::IsPrecisionWalking() const
  const auto* Combat=Character ? Character->FindComponentByClass<UBBSBCombatComponent>():nullptr;
  return PC && PC->IsLocalController() && !PC->IsMoveInputIgnored() && !bEquipmentWheelOpen && !(Combat && Combat->bDead) &&
   (!FSlateApplication::IsInitialized() || FSlateApplication::Get().IsActive()) &&
-  (PC->IsInputKeyDown(EKeys::LeftControl) || PC->IsInputKeyDown(EKeys::RightControl));
+  (PC->IsInputKeyDown(EKeys::LeftControl) || PC->IsInputKeyDown(EKeys::RightControl) || PC->IsInputKeyDown(BBSBGamepad::PrecisionWalk));
 }
 
 void UBBSBFieldActionComponent::UpdateHurtSphereGuide()

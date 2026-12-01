@@ -120,7 +120,7 @@ public:
 	UFUNCTION(Exec) void WeaponSelect(int32 Index=1);
 	UFUNCTION(Exec) void WeaponVerify();
 	/** Development hook for repeatable MCP playtests of the lab controls. */
-	UFUNCTION(Exec) void CombatLabKey(FString KeyName, bool bPressed=true);
+	UFUNCTION(Exec) void CombatLabKey(FString KeyName, bool bPressed=true, float AxisAmount=0.f);
 
 protected:
 
